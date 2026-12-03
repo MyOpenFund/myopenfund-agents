@@ -19,6 +19,7 @@ from myopenfund_agents.engines.claude_code_engine import (
     _run,
     check_env,
     parse_explanations,
+    work_base,
 )
 from myopenfund_agents.engines.factory import engine_from_env
 from myopenfund_agents.settings import A1Settings
@@ -893,3 +894,12 @@ def test_runner_passes_only_an_allow_listed_environment(monkeypatch, home):
     }
     ClaudeCodeEngine(A1Settings(), env={**kept, **dropped}).explain(PROMPT, IDS)
     assert fake.kwargs["env"] == kept
+
+
+def test_work_dir_setting_expands_the_home_tilde(home):
+    assert work_base({"MOF_AGENTS_CLAUDE_WORKDIR": "~/runs"}) == home / "runs"
+
+
+def test_relative_xdg_cache_home_is_ignored(home):
+    base = work_base({"HOME": str(home), "XDG_CACHE_HOME": "relative/cache"})
+    assert base == home / ".cache" / "myopenfund-agents" / "run"

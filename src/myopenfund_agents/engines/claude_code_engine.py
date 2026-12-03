@@ -59,9 +59,9 @@ def work_base(env: Mapping[str, str]) -> Path:
     """Where the per-call directories go: `MOF_AGENTS_CLAUDE_WORKDIR`, else `$XDG_CACHE_HOME/myopenfund-agents/run`,
     else `~/.cache/myopenfund-agents/run`. Never the shared temp dir: the CLI reads CLAUDE.md in parent directories."""
     if env.get(WORKDIR_VAR):
-        return Path(env[WORKDIR_VAR])
+        return Path(env[WORKDIR_VAR]).expanduser()
     cache = env.get("XDG_CACHE_HOME")
-    if cache:
+    if cache and Path(cache).is_absolute():  # the XDG spec says to ignore a relative path
         root = Path(cache)
     else:
         root = (Path(env["HOME"]) if env.get("HOME") else Path.home()) / ".cache"
