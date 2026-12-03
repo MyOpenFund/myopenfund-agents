@@ -196,9 +196,9 @@ def test_claude_nonzero_exit_non_json_keeps_stderr():
         ClaudeCodeEngine(A1Settings(max_schema_retries=0), env=ENV, runner=failing).explain(PROMPT, IDS)
 
 
-def test_default_runner_replaces_undecodable_bytes():
+def test_default_runner_replaces_undecodable_bytes(tmp_path):
     cmd = [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'ok\\xff\\xfe')"]
-    completed = _run(cmd, "", dict(os.environ), 30)
+    completed = _run(cmd, "", {**os.environ, "MOF_AGENTS_CLAUDE_WORKDIR": str(tmp_path)}, 30)
     assert completed.returncode == 0
     assert completed.stdout.startswith("ok") and "\ufffd" in completed.stdout
 
@@ -808,45 +808,88 @@ class RecordingRun:
         return subprocess.CompletedProcess(cmd, 0, stdout=envelope(structured_output=EXPLAINED), stderr="")
 
 
-def test_runner_uses_a_fresh_private_directory_removed_afterwards(monkeypatch):
+@pytest.fixture
+def home(tmp_path, monkeypatch) -> Path:
+    """A fake home; XDG_CACHE_HOME and the work-dir setting are cleared so the default base is used."""
+    for var in ("XDG_CACHE_HOME", "MOF_AGENTS_CLAUDE_WORKDIR"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    return tmp_path / "home"
+
+
+def test_runner_uses_a_fresh_private_directory_removed_afterwards(monkeypatch, home):
     import tempfile
 
     fake = RecordingRun()
     monkeypatch.setattr(subprocess, "run", fake)
-    _run(["claude", "-p"], "", ENV, 30)
-    cwd = fake.kwargs["cwd"]
-    assert Path(cwd) != Path(tempfile.gettempdir())
-    assert fake.cwd_mode == 0o700 and fake.cwd_entries == []
-    assert not Path(cwd).exists()
+    _run(["claude", "-p"], "", {**ENV, "HOME": str(home)}, 30)
+    cwd = Path(fake.kwargs["cwd"])
+    assert cwd.parent == home / ".cache" / "myopenfund-agents" / "run"
+    assert cwd.parent != Path(tempfile.gettempdir())
+    assert fake.cwd_entries == []
+    if os.name == "posix":
+        assert fake.cwd_mode == 0o700
+        assert cwd.parent.stat().st_mode & 0o777 == 0o700
+    assert not cwd.exists()
 
 
-def test_runner_removes_its_directory_on_timeout(monkeypatch):
+def test_runner_work_dir_base_follows_xdg_cache_home_and_the_setting(monkeypatch, home, tmp_path):
+    fake = RecordingRun()
+    monkeypatch.setattr(subprocess, "run", fake)
+    _run(["claude", "-p"], "", {**ENV, "HOME": str(home), "XDG_CACHE_HOME": str(tmp_path / "xdg")}, 30)
+    assert Path(fake.kwargs["cwd"]).parent == tmp_path / "xdg" / "myopenfund-agents" / "run"
+    chosen = tmp_path / "chosen"
+    _run(["claude", "-p"], "", {**ENV, "HOME": str(home), "MOF_AGENTS_CLAUDE_WORKDIR": str(chosen)}, 30)
+    assert Path(fake.kwargs["cwd"]).parent == chosen
+
+
+def test_runner_removes_its_directory_on_timeout(monkeypatch, home):
     fake = RecordingRun(raises=subprocess.TimeoutExpired(["claude", "-p"], 5))
     monkeypatch.setattr(subprocess, "run", fake)
     with pytest.raises(EngineError, match="timed out"):
-        ClaudeCodeEngine(A1Settings(), env=ENV, timeout_s=5).explain(PROMPT, IDS)
+        ClaudeCodeEngine(A1Settings(), env={**ENV, "HOME": str(home)}, timeout_s=5).explain(PROMPT, IDS)
     assert not Path(fake.kwargs["cwd"]).exists()
 
 
-def test_runner_passes_only_an_allow_listed_environment(monkeypatch):
+def test_runner_cleanup_error_does_not_mask_the_result(monkeypatch, home):
+    def failing_rmdir(*args, **kwargs):
+        raise OSError("cannot remove")
+
+    monkeypatch.setattr(subprocess, "run", RecordingRun())
+    monkeypatch.setattr(os, "rmdir", failing_rmdir)  # rmtree cannot remove the work dir
+    completed = _run(["claude", "-p"], "", {**ENV, "HOME": str(home)}, 30)
+    assert completed.returncode == 0
+
+
+def test_runner_passes_only_an_allow_listed_environment(monkeypatch, home):
     fake = RecordingRun()
     monkeypatch.setattr(subprocess, "run", fake)
-    parent = {
+    kept = {
         **ENV,
-        "HOME": "/home/u",
+        "HOME": str(home),
         "LANG": "C.UTF-8",
         "LC_ALL": "C.UTF-8",
         "CLAUDE_CONFIG_DIR": "/home/u/empty",
+        "HTTPS_PROXY": "http://proxy:3128",
+        "https_proxy": "http://proxy:3128",
+        "NO_PROXY": "localhost",
+        "all_proxy": "socks5://proxy:1080",
+        "NODE_EXTRA_CA_CERTS": "/etc/ca.pem",
+        "SSL_CERT_FILE": "/etc/ca.pem",
+        "SSL_CERT_DIR": "/etc/ssl/certs",
+        "TMPDIR": "/home/u/tmp",
+        "XDG_CONFIG_HOME": "/home/u/.config",
+        "USER": "u",
+        "LOGNAME": "u",
+        "SHELL": "/bin/sh",
+        "TZ": "UTC",
+        "SYSTEMROOT": "C:\\Windows",
+        "APPDATA": "C:\\Users\\u\\AppData\\Roaming",
+    }
+    dropped = {
         "MOF_AGENTS_MCP_TOKEN": "mcp-secret",
         "GITHUB_TOKEN": "ghp-secret",
         "AWS_SECRET_ACCESS_KEY": "aws-secret",
     }
-    ClaudeCodeEngine(A1Settings(), env=parent).explain(PROMPT, IDS)
-    assert fake.kwargs["env"] == {
-        "CLAUDE_CODE_OAUTH_TOKEN": TOKEN,
-        "PATH": "/usr/bin",
-        "HOME": "/home/u",
-        "LANG": "C.UTF-8",
-        "LC_ALL": "C.UTF-8",
-        "CLAUDE_CONFIG_DIR": "/home/u/empty",
-    }
+    ClaudeCodeEngine(A1Settings(), env={**kept, **dropped}).explain(PROMPT, IDS)
+    assert fake.kwargs["env"] == kept

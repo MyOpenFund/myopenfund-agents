@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
@@ -33,9 +34,20 @@ DEFAULT_MODEL = "default"
 REASON_CHARS = 300  # longest slice of CLI output quoted in an error message
 
 
-# The only parent variables the child sees: what the CLI needs to run on the subscription, and nothing else
-# (no MCP or GitHub token, no cloud credentials). `LC_*` variables are passed too.
-CHILD_ENV_VARS = ("PATH", "HOME", "LANG", TOKEN_VAR, "CLAUDE_CONFIG_DIR")
+# The only parent variables the child sees: what the CLI needs to run on the subscription and reach the network
+# (proxy, CA certificates), plus the usual POSIX and Windows process basics; nothing else (no MCP or GitHub token,
+# no cloud credentials). `LC_*` variables are passed too.
+_PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY")
+CHILD_ENV_VARS = frozenset(
+    (
+        "PATH", "HOME", "LANG", "TMPDIR", "XDG_CONFIG_HOME", "USER", "LOGNAME", "SHELL", "TZ",
+        TOKEN_VAR, "CLAUDE_CONFIG_DIR",
+        *_PROXY_VARS, *(var.lower() for var in _PROXY_VARS),
+        "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+        "SYSTEMROOT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PATHEXT", "COMSPEC", "TEMP", "TMP",
+    )
+)  # fmt: skip
+WORKDIR_VAR = "MOF_AGENTS_CLAUDE_WORKDIR"
 
 
 def child_env(env: Mapping[str, str]) -> dict[str, str]:
@@ -43,10 +55,25 @@ def child_env(env: Mapping[str, str]) -> dict[str, str]:
     return {key: value for key, value in env.items() if key in CHILD_ENV_VARS or key.startswith("LC_")}
 
 
+def work_base(env: Mapping[str, str]) -> Path:
+    """Where the per-call directories go: `MOF_AGENTS_CLAUDE_WORKDIR`, else `$XDG_CACHE_HOME/myopenfund-agents/run`,
+    else `~/.cache/myopenfund-agents/run`. Never the shared temp dir: the CLI reads CLAUDE.md in parent directories."""
+    if env.get(WORKDIR_VAR):
+        return Path(env[WORKDIR_VAR])
+    cache = env.get("XDG_CACHE_HOME")
+    if cache:
+        root = Path(cache)
+    else:
+        root = (Path(env["HOME"]) if env.get("HOME") else Path.home()) / ".cache"
+    return root / "myopenfund-agents" / "run"
+
+
 def _run(cmd: list[str], stdin_text: str, env: Mapping[str, str], timeout_s: float) -> subprocess.CompletedProcess:
-    """Run in a fresh private (0700) directory, removed afterwards, so no planted project CLAUDE.md or
-    .claude/settings.json is picked up; the child gets only `child_env(env)`."""
-    with tempfile.TemporaryDirectory(prefix="mof-claude-") as workdir:
+    """Run in a fresh private (0700) directory under `work_base(env)`, removed afterwards, so no planted CLAUDE.md
+    or .claude/settings.json is picked up; the child gets only `child_env(env)`."""
+    base = work_base(env)
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="mof-claude-", dir=base, ignore_cleanup_errors=True) as workdir:
         return subprocess.run(
             cmd,
             input=stdin_text,
