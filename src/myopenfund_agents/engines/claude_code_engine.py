@@ -3,7 +3,8 @@
 Guards: refuses to start when any of ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, CLAUDE_CODE_USE_BEDROCK or
 CLAUDE_CODE_USE_VERTEX is set non-empty (each would bill an API account instead of the subscription), requires
 CLAUDE_CODE_OAUTH_TOKEN, never passes `--bare`, disables every tool (`--tools ""`) and every MCP server
-(`--strict-mcp-config`). The call is bounded by `A1Settings.engine_timeout_s` unless `timeout_s` is given.
+(`--strict-mcp-config`), runs each call in a fresh private directory with an allow-listed environment.
+The call is bounded by `A1Settings.engine_timeout_s` unless `timeout_s` is given.
 """
 
 import json
@@ -32,19 +33,31 @@ DEFAULT_MODEL = "default"
 REASON_CHARS = 300  # longest slice of CLI output quoted in an error message
 
 
+# The only parent variables the child sees: what the CLI needs to run on the subscription, and nothing else
+# (no MCP or GitHub token, no cloud credentials). `LC_*` variables are passed too.
+CHILD_ENV_VARS = ("PATH", "HOME", "LANG", TOKEN_VAR, "CLAUDE_CONFIG_DIR")
+
+
+def child_env(env: Mapping[str, str]) -> dict[str, str]:
+    """The allow-listed subset of `env` handed to `claude -p`."""
+    return {key: value for key, value in env.items() if key in CHILD_ENV_VARS or key.startswith("LC_")}
+
+
 def _run(cmd: list[str], stdin_text: str, env: Mapping[str, str], timeout_s: float) -> subprocess.CompletedProcess:
-    """Run in a neutral directory so no project CLAUDE.md is picked up; `env` is the full child environment."""
-    return subprocess.run(
-        cmd,
-        input=stdin_text,
-        capture_output=True,
-        text=True,
-        errors="replace",  # undecodable bytes must not raise UnicodeDecodeError
-        timeout=timeout_s,
-        cwd=tempfile.gettempdir(),
-        env=dict(env),
-        check=False,
-    )
+    """Run in a fresh private (0700) directory, removed afterwards, so no planted project CLAUDE.md or
+    .claude/settings.json is picked up; the child gets only `child_env(env)`."""
+    with tempfile.TemporaryDirectory(prefix="mof-claude-") as workdir:
+        return subprocess.run(
+            cmd,
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            errors="replace",  # undecodable bytes must not raise UnicodeDecodeError
+            timeout=timeout_s,
+            cwd=workdir,
+            env=child_env(env),
+            check=False,
+        )
 
 
 def check_env(env: Mapping[str, str]) -> None:

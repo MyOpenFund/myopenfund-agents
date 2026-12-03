@@ -784,3 +784,69 @@ def test_a_real_explanations_envelope():
     assert result.explanations.explanations[0].quotes
     assert result.model == "claude-sonnet-5-5"
     assert (result.retries, result.input_tokens, result.output_tokens) == (0, 2510, 462)
+
+
+# --- private working directory and minimal child environment ---------------------------------------------
+
+
+class RecordingRun:
+    """Stands in for subprocess.run: records the call and what the working directory looked like during it."""
+
+    def __init__(self, raises: BaseException | None = None) -> None:
+        self.raises = raises
+        self.kwargs: dict[str, Any] = {}
+        self.cwd_mode: int | None = None
+        self.cwd_entries: list[str] | None = None
+
+    def __call__(self, cmd, **kwargs):
+        self.kwargs = kwargs
+        cwd = Path(kwargs["cwd"])
+        self.cwd_mode = cwd.stat().st_mode & 0o777
+        self.cwd_entries = os.listdir(cwd)
+        if self.raises is not None:
+            raise self.raises
+        return subprocess.CompletedProcess(cmd, 0, stdout=envelope(structured_output=EXPLAINED), stderr="")
+
+
+def test_runner_uses_a_fresh_private_directory_removed_afterwards(monkeypatch):
+    import tempfile
+
+    fake = RecordingRun()
+    monkeypatch.setattr(subprocess, "run", fake)
+    _run(["claude", "-p"], "", ENV, 30)
+    cwd = fake.kwargs["cwd"]
+    assert Path(cwd) != Path(tempfile.gettempdir())
+    assert fake.cwd_mode == 0o700 and fake.cwd_entries == []
+    assert not Path(cwd).exists()
+
+
+def test_runner_removes_its_directory_on_timeout(monkeypatch):
+    fake = RecordingRun(raises=subprocess.TimeoutExpired(["claude", "-p"], 5))
+    monkeypatch.setattr(subprocess, "run", fake)
+    with pytest.raises(EngineError, match="timed out"):
+        ClaudeCodeEngine(A1Settings(), env=ENV, timeout_s=5).explain(PROMPT, IDS)
+    assert not Path(fake.kwargs["cwd"]).exists()
+
+
+def test_runner_passes_only_an_allow_listed_environment(monkeypatch):
+    fake = RecordingRun()
+    monkeypatch.setattr(subprocess, "run", fake)
+    parent = {
+        **ENV,
+        "HOME": "/home/u",
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "CLAUDE_CONFIG_DIR": "/home/u/empty",
+        "MOF_AGENTS_MCP_TOKEN": "mcp-secret",
+        "GITHUB_TOKEN": "ghp-secret",
+        "AWS_SECRET_ACCESS_KEY": "aws-secret",
+    }
+    ClaudeCodeEngine(A1Settings(), env=parent).explain(PROMPT, IDS)
+    assert fake.kwargs["env"] == {
+        "CLAUDE_CODE_OAUTH_TOKEN": TOKEN,
+        "PATH": "/usr/bin",
+        "HOME": "/home/u",
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "CLAUDE_CONFIG_DIR": "/home/u/empty",
+    }

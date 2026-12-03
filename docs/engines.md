@@ -53,7 +53,11 @@ The engine runs the `claude` CLI with no tools and no MCP server. It refuses to 
 `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK` or `CLAUDE_CODE_USE_VERTEX` is set
 (any of them would bill an API account instead of the subscription), and when `CLAUDE_CODE_OAUTH_TOKEN`
 is missing. Your own hooks, plugins and user `CLAUDE.md` still load: point `CLAUDE_CONFIG_DIR` at an empty
-directory to keep them out of A1. Reports name the model that answered, also when none is configured.
+directory to keep them out of A1. Each call runs in a fresh private (0700) temporary directory, removed afterwards,
+and the CLI sees only `PATH`, `HOME`, `LANG`, `LC_*`, `CLAUDE_CODE_OAUTH_TOKEN` and `CLAUDE_CONFIG_DIR`: no other
+variable (MCP or GitHub token, proxy settings) reaches it. The directory is created under `TMPDIR`; on a shared host,
+point `TMPDIR` at a private directory, since the CLI also reads a `CLAUDE.md` in parent directories. Reports name
+the model that answered, also when none is configured.
 
 > A subscription is for your **own, individual use**: run this engine on your own machine for your own
 > instance only. Do not share a token, put it in CI, or serve other people with it; use an API key for that.
