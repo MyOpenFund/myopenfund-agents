@@ -911,12 +911,13 @@ def test_relative_work_dir_setting_is_refused(home):
 
 
 @pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owner and mode check")
-def test_runner_refuses_a_group_or_other_writable_base(monkeypatch, tmp_path):
+@pytest.mark.parametrize("mode", [0o777, 0o770, 0o707])  # world, group only, others only
+def test_runner_refuses_a_group_or_other_writable_base(monkeypatch, tmp_path, mode):
     fake = RecordingRun()
     monkeypatch.setattr(subprocess, "run", fake)
     base = tmp_path / "shared"
     base.mkdir()
-    base.chmod(0o777)
+    base.chmod(mode)
     with pytest.raises(EngineError, match="group or others can write"):
         _run(["claude", "-p"], "", {**ENV, "MOF_AGENTS_CLAUDE_WORKDIR": str(base)}, 30)
     assert fake.kwargs == {}  # the CLI never ran
@@ -934,7 +935,7 @@ def test_runner_refuses_a_base_owned_by_another_user(monkeypatch, tmp_path):
     assert fake.kwargs == {}
 
 
-@pytest.mark.parametrize("planted", ["CLAUDE.md", ".claude"])
+@pytest.mark.parametrize("planted", ["CLAUDE.md", "CLAUDE.local.md", ".claude"])
 def test_runner_refuses_a_base_with_planted_instructions(monkeypatch, tmp_path, planted):
     fake = RecordingRun()
     monkeypatch.setattr(subprocess, "run", fake)

@@ -7,8 +7,9 @@ CLAUDE_CODE_OAUTH_TOKEN, never passes `--bare`, disables every tool (`--tools ""
 The four billing variables are named in the error; any other variable from the environment (another provider or
 base-URL setting) is also cut, by the allow-list. Not guarded: an `env` block or `apiKeyHelper` in the user's
 Claude settings files, which the CLI reads itself; point CLAUDE_CONFIG_DIR at an empty directory to keep them out.
-The work dir base must be absolute, owned by the current user, not group/other-writable and free of CLAUDE.md
-and .claude.
+The work dir base must be absolute, owned by the current user, not group/other-writable and free of CLAUDE.md,
+CLAUDE.local.md and .claude. Its parent directories are not checked: the CLI also reads CLAUDE.md there, so the
+base must not sit under a directory other users can write (e.g. /tmp).
 The call is bounded by `A1Settings.engine_timeout_s` unless `timeout_s` is given.
 """
 
@@ -76,12 +77,13 @@ def work_base(env: Mapping[str, str]) -> Path:
     return root / "myopenfund-agents" / "run"
 
 
-PLANTED = ("CLAUDE.md", ".claude")  # what the CLI would read in the parent of the per-call directory
+PLANTED = ("CLAUDE.md", "CLAUDE.local.md", ".claude")  # what the CLI would read in the parent of the per-call directory
 
 
 def check_base(base: Path) -> None:
     """Refuse a work base another user could write to or has already seeded with CLAUDE.md or .claude: `mkdir` with
-    `exist_ok` keeps an existing directory's owner and mode. The owner and mode check is POSIX only."""
+    `exist_ok` keeps an existing directory's owner and mode. The owner and mode check is POSIX only. Parent
+    directories are not checked: the base must not sit under a directory other users can write (e.g. /tmp)."""
     if hasattr(os, "getuid"):
         info = base.stat()
         if info.st_uid != os.getuid():

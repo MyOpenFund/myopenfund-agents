@@ -59,7 +59,9 @@ directory to keep them out of A1. Each call runs in a fresh private (0700) direc
 `~/.cache/myopenfund-agents/run` (never the shared temp directory, since the CLI also reads a `CLAUDE.md` in parent
 directories). Point `MOF_AGENTS_CLAUDE_WORKDIR` only at a directory you alone can write, never a shared location:
 the setting must be an absolute path (`~` is expanded), and the engine refuses to run when the base is not owned by
-you, is writable by group or others, or contains a `CLAUDE.md` or `.claude` entry.
+you, is writable by group or others, or contains a `CLAUDE.md`, `CLAUDE.local.md` or `.claude` entry. Known limit:
+the parent directories of the base are not checked, and the CLI also reads `CLAUDE.md` from them, so the base must
+not sit under a directory other users can write (such as `/tmp`).
 The CLI sees only an allow-list of variables: `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CONFIG_DIR`, proxy
 and CA settings (`HTTP(S)_PROXY`, `NO_PROXY`, `ALL_PROXY` in either case, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`,
 `SSL_CERT_DIR`) and process basics (`PATH`, `HOME`, `LANG`, `LC_*`, `TMPDIR`, `XDG_CONFIG_HOME`, `USER`, `LOGNAME`,
