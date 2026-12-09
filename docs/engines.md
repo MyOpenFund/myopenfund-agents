@@ -57,13 +57,18 @@ is missing. Your own hooks, plugins and user `CLAUDE.md` still load: point `CLAU
 directory to keep them out of A1. Each call runs in a fresh private (0700) directory, removed afterwards, under
 `MOF_AGENTS_CLAUDE_WORKDIR` if set, else `$XDG_CACHE_HOME/myopenfund-agents/run`, else
 `~/.cache/myopenfund-agents/run` (never the shared temp directory, since the CLI also reads a `CLAUDE.md` in parent
-directories). Point `MOF_AGENTS_CLAUDE_WORKDIR` only at a directory you alone can write, never a shared location.
+directories). Point `MOF_AGENTS_CLAUDE_WORKDIR` only at a directory you alone can write, never a shared location:
+the setting must be an absolute path (`~` is expanded), and the engine refuses to run when the base is not owned by
+you, is writable by group or others, or contains a `CLAUDE.md` or `.claude` entry.
 The CLI sees only an allow-list of variables: `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CONFIG_DIR`, proxy
 and CA settings (`HTTP(S)_PROXY`, `NO_PROXY`, `ALL_PROXY` in either case, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`,
 `SSL_CERT_DIR`) and process basics (`PATH`, `HOME`, `LANG`, `LC_*`, `TMPDIR`, `XDG_CONFIG_HOME`, `USER`, `LOGNAME`,
 `SHELL`, `TZ`; on Windows `SYSTEMROOT`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `PATHEXT`, `COMSPEC`, `TEMP`,
-`TMP`); no other variable (MCP or GitHub token, cloud credentials) reaches it. Reports name the model that
-answered, also when none is configured.
+`TMP`); no other variable (MCP or GitHub token, cloud credentials) reaches it. So beyond the four variables
+above, any other billing or endpoint variable set in the environment (another provider switch, a base URL) is
+cut too. Not guarded: an `env` block or an `apiKeyHelper` in your Claude settings files, which the CLI reads
+itself and could set an API key or provider that way; point `CLAUDE_CONFIG_DIR` at an empty directory to rule
+them out. Reports name the model that answered, also when none is configured.
 
 > A subscription is for your **own, individual use**: run this engine on your own machine for your own
 > instance only. Do not share a token, put it in CI, or serve other people with it; use an API key for that.
