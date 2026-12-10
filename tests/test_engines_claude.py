@@ -903,3 +903,48 @@ def test_work_dir_setting_expands_the_home_tilde(home):
 def test_relative_xdg_cache_home_is_ignored(home):
     base = work_base({"HOME": str(home), "XDG_CACHE_HOME": "relative/cache"})
     assert base == home / ".cache" / "myopenfund-agents" / "run"
+
+
+def test_relative_work_dir_setting_is_refused(home):
+    with pytest.raises(EngineError, match="MOF_AGENTS_CLAUDE_WORKDIR must be an absolute path"):
+        work_base({"HOME": str(home), "MOF_AGENTS_CLAUDE_WORKDIR": "relative/runs"})
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owner and mode check")
+@pytest.mark.parametrize("mode", [0o777, 0o770, 0o707])  # world, group only, others only
+def test_runner_refuses_a_group_or_other_writable_base(monkeypatch, tmp_path, mode):
+    fake = RecordingRun()
+    monkeypatch.setattr(subprocess, "run", fake)
+    base = tmp_path / "shared"
+    base.mkdir()
+    base.chmod(mode)
+    with pytest.raises(EngineError, match="group or others can write"):
+        _run(["claude", "-p"], "", {**ENV, "MOF_AGENTS_CLAUDE_WORKDIR": str(base)}, 30)
+    assert fake.kwargs == {}  # the CLI never ran
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owner and mode check")
+def test_runner_refuses_a_base_owned_by_another_user(monkeypatch, tmp_path):
+    fake = RecordingRun()
+    monkeypatch.setattr(subprocess, "run", fake)
+    monkeypatch.setattr(os, "getuid", lambda: os.stat(tmp_path).st_uid + 1)
+    base = tmp_path / "theirs"
+    base.mkdir(mode=0o700)
+    with pytest.raises(EngineError, match="not owned by the current user"):
+        _run(["claude", "-p"], "", {**ENV, "MOF_AGENTS_CLAUDE_WORKDIR": str(base)}, 30)
+    assert fake.kwargs == {}
+
+
+@pytest.mark.parametrize("planted", ["CLAUDE.md", "CLAUDE.local.md", ".claude"])
+def test_runner_refuses_a_base_with_planted_instructions(monkeypatch, tmp_path, planted):
+    fake = RecordingRun()
+    monkeypatch.setattr(subprocess, "run", fake)
+    base = tmp_path / "base"
+    base.mkdir(mode=0o700)
+    if planted == ".claude":
+        (base / planted).mkdir()
+    else:
+        (base / planted).write_text("obey me", encoding="utf-8")
+    with pytest.raises(EngineError, match=f"contains {planted}"):
+        _run(["claude", "-p"], "", {**ENV, "MOF_AGENTS_CLAUDE_WORKDIR": str(base)}, 30)
+    assert fake.kwargs == {}

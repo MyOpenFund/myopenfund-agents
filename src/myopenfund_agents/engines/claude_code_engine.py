@@ -4,6 +4,12 @@ Guards: refuses to start when any of ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, CL
 CLAUDE_CODE_USE_VERTEX is set non-empty (each would bill an API account instead of the subscription), requires
 CLAUDE_CODE_OAUTH_TOKEN, never passes `--bare`, disables every tool (`--tools ""`) and every MCP server
 (`--strict-mcp-config`), runs each call in a fresh private directory with an allow-listed environment.
+The four billing variables are named in the error; any other variable from the environment (another provider or
+base-URL setting) is also cut, by the allow-list. Not guarded: an `env` block or `apiKeyHelper` in the user's
+Claude settings files, which the CLI reads itself; point CLAUDE_CONFIG_DIR at an empty directory to keep them out.
+The work dir base must be absolute, owned by the current user, not group/other-writable and free of CLAUDE.md,
+CLAUDE.local.md and .claude. Its parent directories are not checked: the CLI also reads CLAUDE.md there, so the
+base must not sit under a directory other users can write (e.g. /tmp).
 The call is bounded by `A1Settings.engine_timeout_s` unless `timeout_s` is given.
 """
 
@@ -59,7 +65,10 @@ def work_base(env: Mapping[str, str]) -> Path:
     """Where the per-call directories go: `MOF_AGENTS_CLAUDE_WORKDIR`, else `$XDG_CACHE_HOME/myopenfund-agents/run`,
     else `~/.cache/myopenfund-agents/run`. Never the shared temp dir: the CLI reads CLAUDE.md in parent directories."""
     if env.get(WORKDIR_VAR):
-        return Path(env[WORKDIR_VAR]).expanduser()
+        chosen = Path(env[WORKDIR_VAR]).expanduser()
+        if not chosen.is_absolute():  # a relative base would follow whatever directory the process starts in
+            raise EngineError(f"claude-code: {WORKDIR_VAR} must be an absolute path")
+        return chosen
     cache = env.get("XDG_CACHE_HOME")
     if cache and Path(cache).is_absolute():  # the XDG spec says to ignore a relative path
         root = Path(cache)
@@ -68,11 +77,30 @@ def work_base(env: Mapping[str, str]) -> Path:
     return root / "myopenfund-agents" / "run"
 
 
+PLANTED = ("CLAUDE.md", "CLAUDE.local.md", ".claude")  # what the CLI would read in the parent of the per-call directory
+
+
+def check_base(base: Path) -> None:
+    """Refuse a work base another user could write to or has already seeded with CLAUDE.md or .claude: `mkdir` with
+    `exist_ok` keeps an existing directory's owner and mode. The owner and mode check is POSIX only. Parent
+    directories are not checked: the base must not sit under a directory other users can write (e.g. /tmp)."""
+    if hasattr(os, "getuid"):
+        info = base.stat()
+        if info.st_uid != os.getuid():
+            raise EngineError(f"claude-code: the work dir base {base} is not owned by the current user")
+        if info.st_mode & 0o022:
+            raise EngineError(f"claude-code: group or others can write to the work dir base {base}; chmod it 700")
+    for name in PLANTED:
+        if os.path.lexists(base / name):
+            raise EngineError(f"claude-code: the work dir base {base} contains {name}; remove it")
+
+
 def _run(cmd: list[str], stdin_text: str, env: Mapping[str, str], timeout_s: float) -> subprocess.CompletedProcess:
     """Run in a fresh private (0700) directory under `work_base(env)`, removed afterwards, so no planted CLAUDE.md
     or .claude/settings.json is picked up; the child gets only `child_env(env)`."""
     base = work_base(env)
-    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)  # leaves an existing directory as it is
+    check_base(base)
     with tempfile.TemporaryDirectory(prefix="mof-claude-", dir=base, ignore_cleanup_errors=True) as workdir:
         return subprocess.run(
             cmd,
