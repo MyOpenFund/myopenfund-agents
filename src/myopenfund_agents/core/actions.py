@@ -91,9 +91,7 @@ def plan_actions(
     no-run fingerprint: no failing run exists that night, so it is never the chronic failing-run issue.
     An open issue is commented only in the repo the finding is planned for: one in another repo with the same
     fingerprint is ignored, and the finding is new."""
-    open_by_key: dict[tuple[str, str], OpenIssue] = {}
-    for i in open_issues:
-        open_by_key.setdefault((i.repo, i.fingerprint), i)
+    open_by_key = {(i.repo, i.fingerprint): i for i in open_issues}
     seen: set[str] = set()
     comments: list[Action] = []
     news: list[Action] = []

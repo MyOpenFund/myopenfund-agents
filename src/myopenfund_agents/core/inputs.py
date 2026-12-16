@@ -77,6 +77,7 @@ class OpenIssue(BaseModel):
     fingerprint: str
     number: int
     repo: str
+    """Same string form as the `repo_of` / `default_repo` values (exact match); another form opens a new issue."""
 
 
 class NightInputs(BaseModel):
