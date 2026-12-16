@@ -137,6 +137,26 @@ def test_repo_of_maps_known_corpora_only(green_history):
     assert DEFAULT_REPO == "data-orchestrator"
 
 
+def test_repo_of_reads_cadence_and_discovery_corpus(green_history):
+    from myopenfund_agents.core.inputs import CadenceRow, DiscoveryError
+
+    n = _known_problem_night(green_history)
+    n.inputs.cadence = [
+        CadenceRow(source_code="late", corpus="company", days_late=3),
+        CadenceRow(source_code="se", corpus="company", days_late=1),  # a run row already names its corpus
+    ]
+    n.inputs.discovery_errors = [
+        DiscoveryError(fingerprint="d1", source_code="gone", corpus="central-bank"),
+        DiscoveryError(fingerprint="d2", source_code="late", corpus="central-bank"),  # cadence wins, as in the summary
+        DiscoveryError(fingerprint="d3", source_code=None, corpus="company"),
+        DiscoveryError(fingerprint="d4", source_code="odd", corpus="elsewhere"),
+    ]
+    got = repo_of(n, DEFAULT_CORPUS_REPOS)
+    assert got["late"] == "company-corpus" and got["gone"] == "central-bank-corpus"
+    assert got["se"] == "central-bank-corpus"
+    assert "odd" not in got and None not in got
+
+
 def test_cli_run_bad_engine_exits_2(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("MOF_AGENTS_ENGINE", "nope")
     code = cli.main(["bench-run", "--profile", "local", "--nights", str(tmp_path), "--thresholds", str(THRESHOLDS)])

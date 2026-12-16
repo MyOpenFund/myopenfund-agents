@@ -37,10 +37,13 @@ DEFAULT_REPO = "data-orchestrator"
 
 
 def repo_of(night: Night, corpus_repos: Mapping[str, str]) -> dict[str, str]:
-    """source_code -> repo, from tonight's and history rows whose corpus is known (first row wins)."""
+    """source_code -> repo, from rows whose corpus is known (first row wins): tonight's and history rows, then
+    cadence rows, then discovery errors (the summary's corpus order), so a source known only through cadence or
+    discovery keeps its repo whatever the history window holds."""
+    i = night.inputs
     out: dict[str, str] = {}
-    for row in [*night.inputs.source_runs, *night.inputs.history]:
-        if row.corpus in corpus_repos and row.source_code not in out:
+    for row in [*i.source_runs, *i.history, *(i.cadence or []), *i.discovery_errors]:
+        if row.source_code is not None and row.corpus in corpus_repos and row.source_code not in out:
             out[row.source_code] = corpus_repos[row.corpus]
     return out
 
