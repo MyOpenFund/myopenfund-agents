@@ -88,8 +88,12 @@ def plan_actions(
     no_run: bool = False,
 ) -> list[Action]:
     """Plan GitHub actions. On a no-run night (`NightSummary.no_run`), the ('*', unknown) finding takes the
-    no-run fingerprint: no failing run exists that night, so it is never the chronic failing-run issue."""
-    open_by_fp = {i.fingerprint: i for i in open_issues}
+    no-run fingerprint: no failing run exists that night, so it is never the chronic failing-run issue.
+    An open issue is commented only in the repo the finding is planned for: one in another repo with the same
+    fingerprint is ignored, and the finding is new."""
+    open_by_key: dict[tuple[str, str], OpenIssue] = {}
+    for i in open_issues:
+        open_by_key.setdefault((i.repo, i.fingerprint), i)
     seen: set[str] = set()
     comments: list[Action] = []
     news: list[Action] = []
@@ -102,17 +106,17 @@ def plan_actions(
         if fp in seen:
             continue
         seen.add(fp)
-        issue = open_by_fp.get(fp)
+        issue = open_by_key.get((repo, fp))
         if issue is not None:
-            comments.append(Action(Kind.COMMENT, fp, issue.repo, f, issue.number))
+            comments.append(Action(Kind.COMMENT, fp, repo, f, issue.number))
         else:
             news.append(Action(Kind.NEW_ISSUE, fp, repo, f))
     if len(news) <= settings.max_new_issues_per_run:
         return [*comments, *news]
     summary = _summary(news, default_repo)
-    issue = open_by_fp.get(summary.fingerprint)
+    issue = open_by_key.get((default_repo, summary.fingerprint))
     if issue is not None:
-        summary = Action(Kind.COMMENT, summary.fingerprint, issue.repo, summary.finding, issue.number)
+        summary = Action(Kind.COMMENT, summary.fingerprint, default_repo, summary.finding, issue.number)
     return [*comments, summary]
 
 
