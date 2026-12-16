@@ -68,7 +68,9 @@ class A1Settings:
                 raise ValueError(f"{name}: invalid {caster.__name__} value {env[name]!r}") from exc
             _check_range(name, f.name, value)
             values[f.name] = value
-        return cls(**values)
+        settings = cls(**values)
+        _check_cross_fields(settings)
+        return settings
 
 
 def _parse_bool(env_name: str, raw: str) -> bool:
@@ -91,3 +93,23 @@ def _check_range(env_name: str, field: str, value: int | float) -> None:
             raise ValueError(f"{env_name}: must be > {_FLOAT_MIN_EXCLUSIVE}, got {value!r}")
     elif value < (floor := _INT_MIN.get(field, 0)):
         raise ValueError(f"{env_name}: must be >= {floor}, got {value!r}")
+
+
+def _check_cross_fields(s: A1Settings) -> None:
+    """Refuse combinations that silently turn a detection off."""
+    window, history = ENV_PREFIX + "VOLUME_WINDOW_NIGHTS", ENV_PREFIX + "MIN_HISTORY_NIGHTS"
+    if s.volume_window_nights < s.min_history_nights:
+        raise ValueError(
+            f"{window} ({s.volume_window_nights}) must be >= {history} ({s.min_history_nights}): "
+            "a shorter window never holds enough history to judge a volume drop"
+        )
+    if s.volume_drop_ratio > 1:
+        raise ValueError(
+            f"{ENV_PREFIX}VOLUME_DROP_RATIO must be <= 1 (a share of the median volume), got {s.volume_drop_ratio!r}"
+        )
+    grace, limit = ENV_PREFIX + "CADENCE_GRACE_DAYS", ENV_PREFIX + "CADENCE_NEW_MAX_DAYS"
+    if s.cadence_new_max_days and s.cadence_grace_days >= s.cadence_new_max_days:
+        raise ValueError(
+            f"{grace} ({s.cadence_grace_days}) must be < {limit} ({s.cadence_new_max_days}) unless {limit} is 0: "
+            "otherwise no late series ever becomes a cadence finding"
+        )
