@@ -83,6 +83,9 @@ variable: decimal settings must be finite and above 0 (`TEMPERATURE` may be 0), 
 must be 0 or more (`VOLUME_WINDOW_NIGHTS`, `SUMMARY_CHAR_BUDGET` and `ERROR_SAMPLE_MAX_CHARS` at least 1).
 `EXPLAIN_GREEN_NIGHTS` takes `true`/`false` (also `1`/`0`, `yes`/`no`, `on`/`off`).
 There is no "no timeout" value for `ENGINE_TIMEOUT_S`: set a large number instead.
+Combinations that would silently turn a detection off are refused too, with an error naming both settings:
+`VOLUME_WINDOW_NIGHTS` below `MIN_HISTORY_NIGHTS`, `VOLUME_DROP_RATIO` above 1, and `CADENCE_GRACE_DAYS`
+at or above a non-zero `CADENCE_NEW_MAX_DAYS`.
 
 | Setting | Default | Meaning |
 |---|---|---|

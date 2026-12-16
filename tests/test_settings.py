@@ -60,3 +60,40 @@ def test_env_zero_allowed_where_meaningful():
         }
     )
     assert s.temperature == 0.0 and s.cadence_grace_days == 0 and s.max_schema_retries == 0
+
+
+@pytest.mark.parametrize(
+    ("env", "names"),
+    [
+        # a window shorter than the history needed never judges a volume drop
+        ({"VOLUME_WINDOW_NIGHTS": "3", "MIN_HISTORY_NIGHTS": "5"}, ("VOLUME_WINDOW_NIGHTS", "MIN_HISTORY_NIGHTS")),
+        ({"VOLUME_WINDOW_NIGHTS": "4"}, ("VOLUME_WINDOW_NIGHTS", "MIN_HISTORY_NIGHTS")),
+        # a share above 1 flags a source that saw more than its median
+        ({"VOLUME_DROP_RATIO": "5"}, ("VOLUME_DROP_RATIO",)),
+        ({"VOLUME_DROP_RATIO": "1.01"}, ("VOLUME_DROP_RATIO",)),
+        # a grace at or above the long-overdue limit leaves no lateness that becomes a finding
+        ({"CADENCE_GRACE_DAYS": "14"}, ("CADENCE_GRACE_DAYS", "CADENCE_NEW_MAX_DAYS")),
+        ({"CADENCE_GRACE_DAYS": "3", "CADENCE_NEW_MAX_DAYS": "2"}, ("CADENCE_GRACE_DAYS", "CADENCE_NEW_MAX_DAYS")),
+    ],
+)
+def test_env_cross_field_conflicts_raise(env, names):
+    with pytest.raises(ValueError) as info:
+        A1Settings.from_env({f"MOF_AGENTS_A1_{k}": v for k, v in env.items()})
+    for name in names:
+        assert f"MOF_AGENTS_A1_{name}" in str(info.value)
+
+
+def test_env_cross_field_edges_accepted():
+    assert A1Settings.from_env({}) == A1Settings()
+    s = A1Settings.from_env(
+        {
+            "MOF_AGENTS_A1_VOLUME_WINDOW_NIGHTS": "5",
+            "MOF_AGENTS_A1_MIN_HISTORY_NIGHTS": "5",
+            "MOF_AGENTS_A1_VOLUME_DROP_RATIO": "1",
+            "MOF_AGENTS_A1_CADENCE_GRACE_DAYS": "13",
+        }
+    )
+    assert s.volume_window_nights == 5 and s.volume_drop_ratio == 1.0 and s.cadence_grace_days == 13
+    # 0 = no upper bound: any grace is fine
+    s = A1Settings.from_env({"MOF_AGENTS_A1_CADENCE_GRACE_DAYS": "30", "MOF_AGENTS_A1_CADENCE_NEW_MAX_DAYS": "0"})
+    assert s.cadence_grace_days == 30 and s.cadence_new_max_days == 0

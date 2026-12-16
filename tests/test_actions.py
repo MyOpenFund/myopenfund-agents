@@ -131,3 +131,24 @@ def test_unknown_findings_are_never_grouped():
     assert group_outages(fs, S) == fs
     st = A1Settings(max_new_issues_per_run=8)
     assert [a.finding for a in plan_actions(fs, [], {}, "d", st)] == fs.findings
+
+
+def test_open_issue_in_another_repo_is_not_commented():
+    fs = Findings(findings=[_f("se")])
+    repo_of = {"se": "central-bank-corpus"}
+    fp = "a1:central-bank-corpus:se:source_site_down"
+    spoof = OpenIssue(fingerprint=fp, number=1, repo="someone/else")
+    acts = plan_actions(fs, [spoof], repo_of, "default", S)
+    assert [(a.kind, a.repo, a.issue_number) for a in acts] == [(Kind.NEW_ISSUE, "central-bank-corpus", None)]
+    # the real issue is commented whatever the order of the list
+    real = OpenIssue(fingerprint=fp, number=7, repo="central-bank-corpus")
+    for issues in ([real, spoof], [spoof, real]):
+        acts = plan_actions(fs, issues, repo_of, "default", S)
+        assert [(a.kind, a.repo, a.issue_number) for a in acts] == [(Kind.COMMENT, "central-bank-corpus", 7)]
+
+
+def test_summary_issue_in_another_repo_is_not_commented():
+    fs = Findings(findings=[_f(f"s{i}", cat) for i, cat in enumerate(list(Category)[:6])])
+    spoof = OpenIssue(fingerprint="a1:d:*:summary", number=1, repo="someone/else")
+    acts = plan_actions(fs, [spoof], {}, "d", S)
+    assert [(a.kind, a.repo, a.issue_number) for a in acts] == [(Kind.SUMMARY_ISSUE, "d", None)]
