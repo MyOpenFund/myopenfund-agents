@@ -381,7 +381,7 @@ def test_both_outages_make_one_finding_that_plan_actions_keeps():
     outage = next(d.finding for d in found if d.finding.source_code == "*")
     codes = [f"a{i}" for i in range(6)] + [f"c{i}" for i in range(6)]
     assert outage.evidence == [f"sources: {', '.join(codes)}"] and "12 sources" in outage.title
-    acts = plan_actions(Findings(findings=[d.finding for d in found]), [], {}, "d", SETTINGS)
+    acts = plan_actions(Findings(findings=[d.finding for d in found]), [], {}, "d", SETTINGS, trust=None)
     assert [a.finding for a in acts] == [d.finding for d in found]
 
 

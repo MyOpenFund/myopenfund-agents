@@ -1,4 +1,8 @@
-"""Choose the engine from the environment only (MOF_AGENTS_ENGINE, _MODEL, _BASE_URL, _API_KEY)."""
+"""Choose the engine from the environment only (MOF_AGENTS_ENGINE, _MODEL, _BASE_URL, _API_KEY, _ALLOW_PAID_API).
+
+Paid-usage guard: pydantic-ai without MOF_AGENTS_BASE_URL resolves a provider model string (`openai:...`) whose key
+pydantic-ai reads from the environment, so a stray OPENAI_API_KEY would bill. That path needs
+MOF_AGENTS_ALLOW_PAID_API=true. With a base URL the endpoint is the user's explicit choice."""
 
 import os
 from collections.abc import Mapping
@@ -7,6 +11,18 @@ from myopenfund_agents.engines.base import Engine, EngineError
 from myopenfund_agents.settings import A1Settings
 
 DEFAULT_ENGINE = "pydantic-ai"
+ALLOW_PAID_VAR = "MOF_AGENTS_ALLOW_PAID_API"
+_TRUE = frozenset({"1", "true", "yes", "on"})
+_FALSE = frozenset({"", "0", "false", "no", "off"})
+
+
+def _allow_paid(env: Mapping[str, str]) -> bool:
+    raw = env.get(ALLOW_PAID_VAR, "").strip().lower()
+    if raw in _TRUE:
+        return True
+    if raw in _FALSE:
+        return False
+    raise EngineError(f"{ALLOW_PAID_VAR}: invalid value (use true or false)")
 
 
 def engine_from_env(settings: A1Settings, env: Mapping[str, str] | None = None) -> Engine:
@@ -18,7 +34,13 @@ def engine_from_env(settings: A1Settings, env: Mapping[str, str] | None = None) 
         model = env.get("MOF_AGENTS_MODEL")
         if not model:
             raise EngineError("pydantic-ai: MOF_AGENTS_MODEL is required")
-        built = build_model(model, env.get("MOF_AGENTS_BASE_URL") or None, env.get("MOF_AGENTS_API_KEY") or None)
+        base_url = env.get("MOF_AGENTS_BASE_URL") or None
+        if base_url is None and not _allow_paid(env):
+            raise EngineError(
+                "pydantic-ai: without MOF_AGENTS_BASE_URL the model string may use a billed provider key from the "
+                f"environment; set MOF_AGENTS_BASE_URL to a local endpoint, or {ALLOW_PAID_VAR}=true to accept"
+            )
+        built = build_model(model, base_url, env.get("MOF_AGENTS_API_KEY") or None)
         return PydanticAIEngine(built, settings, model_label=model)
     if name == "claude-code":
         from myopenfund_agents.engines.claude_code_engine import DEFAULT_MODEL, ClaudeCodeEngine

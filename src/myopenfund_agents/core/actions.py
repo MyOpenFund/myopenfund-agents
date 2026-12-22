@@ -20,6 +20,43 @@ class Kind(StrEnum):
 
 
 @dataclass(frozen=True)
+class IssueTrust:
+    """Which open issues A1 may comment on: those opened by one of `authors` (GitHub logins, compared without case)
+    and carrying `label`. Anyone can open an issue with A1's fingerprint in a public repo; without this check a
+    stranger's issue would receive the alerts."""
+
+    authors: frozenset[str]  # the exact logins the API returns, e.g. "my-app[bot]" for a GitHub App
+    label: str  # compared without case, as GitHub does
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.authors, frozenset) or not all(isinstance(a, str) for a in self.authors):
+            raise TypeError("IssueTrust.authors must be a frozenset of logins")  # a bare string would accept "m"
+        if not isinstance(self.label, str):
+            raise TypeError("IssueTrust.label must be a string")
+        for value in (*self.authors, self.label):
+            if not value or value != value.strip():
+                raise ValueError(f"IssueTrust: blank or padded value {value!r}")
+
+    def accepts(self, issue: OpenIssue) -> bool:
+        logins = {a.casefold() for a in self.authors}
+        labels = {x.casefold() for x in issue.labels}
+        return issue.author is not None and issue.author.casefold() in logins and self.label.casefold() in labels
+
+
+class _TrustAny(IssueTrust):
+    def __init__(self) -> None:
+        object.__setattr__(self, "authors", frozenset())
+        object.__setattr__(self, "label", "")
+
+    def accepts(self, issue: OpenIssue) -> bool:
+        return True
+
+
+# Bench only: its inputs are captured or synthetic and carry no author. Never for a poster.
+TRUST_ANY: IssueTrust = _TrustAny()
+
+
+@dataclass(frozen=True)
 class Action:
     kind: Kind
     fingerprint: str
@@ -86,12 +123,17 @@ def plan_actions(
     default_repo: str,
     settings: A1Settings,
     no_run: bool = False,
+    *,
+    trust: IssueTrust | None,
 ) -> list[Action]:
     """Plan GitHub actions. On a no-run night (`NightSummary.no_run`), the ('*', unknown) finding takes the
     no-run fingerprint: no failing run exists that night, so it is never the chronic failing-run issue.
     An open issue is commented only in the repo the finding is planned for: one in another repo with the same
-    fingerprint is ignored, and the finding is new."""
-    open_by_key = {(i.repo, i.fingerprint): i for i in open_issues}
+    fingerprint is ignored, and the finding is new. Only issues `trust` accepts are considered, before anything
+    else (an untrusted duplicate never shadows the real one); `trust=None` accepts none, so every finding is new.
+    The choice is required: a poster must say whose issues it comments on."""
+    trusted = [i for i in open_issues if trust is not None and trust.accepts(i)]
+    open_by_key = {(i.repo, i.fingerprint): i for i in trusted}
     seen: set[str] = set()
     comments: list[Action] = []
     news: list[Action] = []

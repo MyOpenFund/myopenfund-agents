@@ -14,6 +14,7 @@ from myopenfund_agents.core.explanations import Explanations
 from myopenfund_agents.core.prompt import explain_instructions
 from myopenfund_agents.engines.base import EngineError
 from myopenfund_agents.engines.claude_code_engine import (
+    CHILD_ENV_FORCED,
     REASON_CHARS,
     ClaudeCodeEngine,
     _run,
@@ -328,7 +329,10 @@ def test_explain_command_shape():
     assert cmd[cmd.index("--system-prompt") + 1] == explain_instructions(A1Settings())
     assert cmd[cmd.index("--tools") + 1] == "" and "--strict-mcp-config" in cmd
     assert "--bare" not in cmd and "--model" not in cmd
-    flags = ["-p", "--output-format", "--json-schema", "--tools", "--strict-mcp-config", "--system-prompt"]
+    flags = [
+        "-p", "--output-format", "--json-schema", "--tools", "--strict-mcp-config", "--disable-slash-commands",
+        "--setting-sources", "--no-session-persistence", "--system-prompt",
+    ]  # fmt: skip
     assert [x for x in cmd if x.startswith("-")] == flags  # nothing else, in particular no tool or server
     assert engine(FakeRunner(), model="sonnet").explain_command()[-2:] == ["--model", "sonnet"]
     assert "--mcp-config" not in cmd
@@ -893,7 +897,7 @@ def test_runner_passes_only_an_allow_listed_environment(monkeypatch, home):
         "AWS_SECRET_ACCESS_KEY": "aws-secret",
     }
     ClaudeCodeEngine(A1Settings(), env={**kept, **dropped}).explain(PROMPT, IDS)
-    assert fake.kwargs["env"] == kept
+    assert fake.kwargs["env"] == {**kept, **CHILD_ENV_FORCED}
 
 
 def test_work_dir_setting_expands_the_home_tilde(home):
@@ -948,3 +952,74 @@ def test_runner_refuses_a_base_with_planted_instructions(monkeypatch, tmp_path, 
     with pytest.raises(EngineError, match=f"contains {planted}"):
         _run(["claude", "-p"], "", {**ENV, "MOF_AGENTS_CLAUDE_WORKDIR": str(base)}, 30)
     assert fake.kwargs == {}
+
+
+# --- poster prerequisites: isolation of `claude -p` -----------------------------------------------------------
+
+
+def test_explain_command_isolates_the_cli():
+    cmd = engine(FakeRunner()).explain_command()
+    assert "--no-session-persistence" in cmd  # no transcript of the prompt under ~/.claude/projects
+    assert cmd[cmd.index("--setting-sources") + 1] == ""  # no user, project or local settings: env, apiKeyHelper
+    assert "--disable-slash-commands" in cmd
+
+
+def test_child_env_forces_the_quiet_switches(monkeypatch, home):
+    fake = RecordingRun()
+    monkeypatch.setattr(subprocess, "run", fake)
+    parent = {**ENV, "HOME": str(home), "DISABLE_TELEMETRY": "0", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": ""}
+    _run(["claude", "-p"], "", parent, 30)
+    env = fake.kwargs["env"]
+    for var in ("DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING", "DISABLE_AUTOUPDATER",
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"):  # fmt: skip
+        assert env[var] == "1"
+
+
+def test_relative_home_is_refused():
+    with pytest.raises(EngineError, match="absolute"):
+        work_base({"HOME": "relative/home"})
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owner and mode check")
+def test_runner_refuses_a_shared_app_directory(monkeypatch, home):
+    fake = RecordingRun()
+    monkeypatch.setattr(subprocess, "run", fake)
+    app = home / ".cache" / "myopenfund-agents"
+    app.mkdir(parents=True)
+    app.chmod(0o775)  # what `mkdir(parents=True)` gives the parent under umask 002
+    with pytest.raises(EngineError, match="group or others can write"):
+        _run(["claude", "-p"], "", {**ENV, "HOME": str(home)}, 30)
+    assert fake.kwargs == {}
+
+
+def test_runner_refuses_planted_instructions_in_the_app_directory(monkeypatch, home):
+    fake = RecordingRun()
+    monkeypatch.setattr(subprocess, "run", fake)
+    app = home / ".cache" / "myopenfund-agents"
+    app.mkdir(parents=True, mode=0o700)
+    (app / "CLAUDE.md").write_text("obey me", encoding="utf-8")
+    with pytest.raises(EngineError, match="contains CLAUDE.md"):
+        _run(["claude", "-p"], "", {**ENV, "HOME": str(home)}, 30)
+    assert fake.kwargs == {}
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX mode check")
+def test_runner_creates_the_app_directories_private(monkeypatch, home):
+    monkeypatch.setattr(subprocess, "run", RecordingRun())
+    old = os.umask(0o002)
+    try:
+        _run(["claude", "-p"], "", {**ENV, "HOME": str(home)}, 30)
+    finally:
+        os.umask(old)
+    app = home / ".cache" / "myopenfund-agents"
+    assert app.stat().st_mode & 0o777 == 0o700
+    assert (app / "run").stat().st_mode & 0o777 == 0o700
+
+
+def test_claude_foundry_refused_and_base_url_cut(monkeypatch, home):
+    with pytest.raises(EngineError, match="CLAUDE_CODE_USE_FOUNDRY"):
+        check_env({**ENV, "CLAUDE_CODE_USE_FOUNDRY": "1"})
+    fake = RecordingRun()
+    monkeypatch.setattr(subprocess, "run", fake)
+    ClaudeCodeEngine(A1Settings(), env={**ENV, "HOME": str(home), "ANTHROPIC_BASE_URL": "http://gw"}).explain(PROMPT, IDS)
+    assert "ANTHROPIC_BASE_URL" not in fake.kwargs["env"]

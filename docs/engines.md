@@ -11,6 +11,7 @@ engine is chosen **by environment only**; nothing in the code or the bench picks
 | `MOF_AGENTS_MODEL` | model name (required for `pydantic-ai`; optional for `claude-code`) |
 | `MOF_AGENTS_BASE_URL` | OpenAI-compatible endpoint (`pydantic-ai` only) |
 | `MOF_AGENTS_API_KEY` | key for that endpoint (`pydantic-ai` with `MOF_AGENTS_BASE_URL` only) |
+| `MOF_AGENTS_ALLOW_PAID_API` | `true` to accept a `pydantic-ai` model string without `MOF_AGENTS_BASE_URL` (billed to a provider key) |
 | `MOF_AGENTS_CLAUDE_WORKDIR` | parent of the per-call working directories (`claude-code` only; default `~/.cache/myopenfund-agents/run`) |
 
 ## Three ways to plug a model
@@ -36,7 +37,11 @@ provider's usual variable:
 export MOF_AGENTS_ENGINE=pydantic-ai
 export MOF_AGENTS_MODEL=openai:gpt-4o-mini
 export OPENAI_API_KEY=<your key>
+export MOF_AGENTS_ALLOW_PAID_API=true
 ```
+
+Without `MOF_AGENTS_ALLOW_PAID_API=true` this path is refused: a key left in the environment for another tool must
+never bill by accident.
 
 The package ships the OpenAI provider only; another provider's model string needs its pydantic-ai extra
 installed alongside. Every call is billed to your key.
@@ -50,27 +55,31 @@ unset ANTHROPIC_API_KEY
 # optional: export MOF_AGENTS_MODEL=<model alias>
 ```
 
-The engine runs the `claude` CLI with no tools and no MCP server. It refuses to start when
-`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK` or `CLAUDE_CODE_USE_VERTEX` is set
-(any of them would bill an API account instead of the subscription), and when `CLAUDE_CODE_OAUTH_TOKEN`
-is missing. Your own hooks, plugins and user `CLAUDE.md` still load: point `CLAUDE_CONFIG_DIR` at an empty
-directory to keep them out of A1. Each call runs in a fresh private (0700) directory, removed afterwards, under
+The engine runs the `claude` CLI with no tools, no MCP server, no skill or slash command
+(`--disable-slash-commands`), no settings file (`--setting-sources ""`: no `env` block, `apiKeyHelper`, hook or
+plugin from user, project or local settings; a `model` set there is ignored too, so `default` is the CLI's own
+default) and no session saved to disk (`--no-session-persistence`: the prompt is not kept under
+`~/.claude/projects`). Checked offline on CLI 2.1.353; a user `~/.claude/CLAUDE.md` did not reach the request either.
+Managed (policy) settings still apply. It refuses to start when `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
+`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` or `CLAUDE_CODE_USE_FOUNDRY` is set (any of them would bill an
+API account instead of the subscription), and when `CLAUDE_CODE_OAUTH_TOKEN` is missing. Each call runs in a fresh private (0700) directory, removed afterwards, under
 `MOF_AGENTS_CLAUDE_WORKDIR` if set, else `$XDG_CACHE_HOME/myopenfund-agents/run`, else
 `~/.cache/myopenfund-agents/run` (never the shared temp directory, since the CLI also reads a `CLAUDE.md` in parent
 directories). Point `MOF_AGENTS_CLAUDE_WORKDIR` only at a directory you alone can write, never a shared location:
 the setting must be an absolute path (`~` is expanded), and the engine refuses to run when the base is not owned by
-you, is writable by group or others, or contains a `CLAUDE.md`, `CLAUDE.local.md` or `.claude` entry. Known limit:
-the parent directories of the base are not checked, and the CLI also reads `CLAUDE.md` from them, so the base must
+you, is writable by group or others, or contains a `CLAUDE.md`, `CLAUDE.local.md` or `.claude` entry. With the
+default base the same holds for its app directory (`<cache>/myopenfund-agents`); both are created 0700, and a
+relative `HOME` is refused. Upgrading: an app directory an older version created with group write (Linux with
+umask 002) is now refused; `chmod 700` it once. Known limit: the directories above are not checked, and the CLI also reads `CLAUDE.md` from them, so the base must
 not sit under a directory other users can write (such as `/tmp`).
 The CLI sees only an allow-list of variables: `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CONFIG_DIR`, proxy
 and CA settings (`HTTP(S)_PROXY`, `NO_PROXY`, `ALL_PROXY` in either case, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`,
 `SSL_CERT_DIR`) and process basics (`PATH`, `HOME`, `LANG`, `LC_*`, `TMPDIR`, `XDG_CONFIG_HOME`, `USER`, `LOGNAME`,
 `SHELL`, `TZ`; on Windows `SYSTEMROOT`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `PATHEXT`, `COMSPEC`, `TEMP`,
-`TMP`); no other variable (MCP or GitHub token, cloud credentials) reaches it. So beyond the four variables
-above, any other billing or endpoint variable set in the environment (another provider switch, a base URL) is
-cut too. Not guarded: an `env` block or an `apiKeyHelper` in your Claude settings files, which the CLI reads
-itself and could set an API key or provider that way; point `CLAUDE_CONFIG_DIR` at an empty directory to rule
-them out. Reports name the model that answered, also when none is configured.
+`TMP`); no other variable (MCP or GitHub token, cloud credentials) reaches it. So beyond the variables above, any
+other billing or endpoint variable set in the environment (another provider switch, `ANTHROPIC_BASE_URL`) is cut
+too. The child always gets `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, `DISABLE_AUTOUPDATER` and
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` set to `1`. Reports name the model that answered, also when none is configured.
 
 > A subscription is for your **own, individual use**: run this engine on your own machine for your own
 > instance only. Do not share a token, put it in CI, or serve other people with it; use an API key for that.
@@ -80,8 +89,9 @@ them out. Reports name the model that answered, also when none is configured.
 Every threshold is a setting, overridden by `MOF_AGENTS_A1_<NAME>` (for example
 `MOF_AGENTS_A1_VOLUME_DROP_RATIO=0.3`). An out-of-range value stops the run with an error naming the
 variable: decimal settings must be finite and above 0 (`TEMPERATURE` may be 0), whole-number settings
-must be 0 or more (`VOLUME_WINDOW_NIGHTS`, `SUMMARY_CHAR_BUDGET` and `ERROR_SAMPLE_MAX_CHARS` at least 1).
-`EXPLAIN_GREEN_NIGHTS` takes `true`/`false` (also `1`/`0`, `yes`/`no`, `on`/`off`).
+must be 0 or more (`VOLUME_WINDOW_NIGHTS`, `SUMMARY_CHAR_BUDGET` and `ERROR_SAMPLE_MAX_CHARS` at least 1;
+`MAX_SCHEMA_RETRIES` at most 10, so one night never makes more than 11 model calls).
+`EXPLAIN_GREEN_NIGHTS` and `DROP_UNSEEN_MARKUP` take `true`/`false` (also `1`/`0`, `yes`/`no`, `on`/`off`).
 There is no "no timeout" value for `ENGINE_TIMEOUT_S`: set a large number instead.
 Combinations that would silently turn a detection off are refused too, with an error naming both settings:
 `VOLUME_WINDOW_NIGHTS` below `MIN_HISTORY_NIGHTS`, `VOLUME_DROP_RATIO` above 1, and `CADENCE_GRACE_DAYS`
@@ -101,7 +111,7 @@ at or above a non-zero `CADENCE_NEW_MAX_DAYS`.
 | `ERROR_SAMPLES_PER_SOURCE` | 3 | error samples kept per source |
 | `GENERAL_OUTAGE_MIN_SOURCES` | 5 | more sources than this with the same category (never `cadence_overdue` or `unknown`), or matched by the detector's failed-run row, are grouped as one general outage |
 | `MAX_NEW_ISSUES_PER_RUN` | 5 | above this, new issues collapse into one summary issue that carries **titles only** (with their fingerprints): no diagnosis, explanation or evidence line |
-| `MAX_SCHEMA_RETRIES` | 2 | retries when the model output fails the schema or names an unknown finding id; the retry tells the model only fixed wording (never its own text or the CLI's output) |
+| `MAX_SCHEMA_RETRIES` | 2 | at most 10; retries when the model output fails the schema or names an unknown finding id; the retry tells the model only fixed wording (never its own text or the CLI's output) |
 | `TEMPERATURE` | 0.0 | model temperature |
 | `EXPLAIN_GREEN_NIGHTS` | false | `true` or `false`: also ask the model about a night with no finding (observations only) |
 | `QUOTE_MIN_CHARS` | 8 | a quote shorter than this (whitespace collapsed) counts as a false quote |
@@ -109,6 +119,7 @@ at or above a non-zero `CADENCE_NEW_MAX_DAYS`.
 | `OBSERVATIONS_MAX` | 3 | most observations accepted in one answer |
 | `OBSERVATION_MAX_CHARS` | 300 | longest accepted observation (at least 1) |
 | `FEEDBACK_ERRORS_MAX` | 5 | schema errors named to `claude-code` when it is asked to answer again (at least 1) |
+| `DROP_UNSEEN_MARKUP` | true | `true` or `false`: drop an explanation whose diagnosis has a link or an `@` mention that the model was not shown (links compared without case, scheme or `www.`); the finding then goes out with the detector's words. Issue references such as `#1` are ordinary prose here and are neutralised anyway |
 | `ENGINE_ERROR_MAX_CHARS` | 500 | longest engine error text kept on a triage, withheld marker included; the text is scanned before and after the cut (at least 1) |
 | `ENGINE_TIMEOUT_S` | 600.0 | seconds allowed for one model request (`pydantic-ai`: each request, SDK retries included) or one `claude -p` call (`claude-code`) |
 
@@ -125,6 +136,36 @@ A run over several sources stamps its one outcome on each of them. When a **degr
 sample), only those sources are flagged `failed_run`, tonight and in the history; the others are named on
 one line. A crashed run, or a degraded run no row explains, flags every source: an unexplained failure is
 never hidden. Long overdue cadence series are counted and their sources named, not flagged.
+
+## What a triage hands to a poster
+
+`triage()` returns `findings` and `actions` that are safe to publish as they are, on a public issue:
+
+- **No infrastructure detail.** Every title, diagnosis line and evidence line that the sanitiser flags (built-in
+  checks and the deny-list) is replaced by `withheld (<reasons>)`; when the texts are clean alone but not joined (a
+  secret split over two lines), every text of the finding becomes the marker. Control, format and blank characters
+  (zero-width, bidi overrides, variation selectors, fillers, the braille blank) are removed first, and each text is
+  also scanned with combining marks, symbols and non-ASCII spaces removed, so none of them can hide an address. Each text is scanned once more
+  after neutralising and cutting, since a cut can make a detail (`/srv/database` cut to `/srv/data`).
+- **The engine sees the same withheld texts**: the night summary line by line and the findings' evidence. A source
+  code that itself carries a detail becomes `withheld-<8 hex of its SHA-256>` in the prompt and in the plans' keys:
+distinct per source, stable across nights, and routed to the source's repo. A model diagnosis is
+  checked the same way: one hiding a detail is dropped as `withheld`, not counted as explained.
+- **No live inline GitHub markup.** An invisible word joiner (U+2060) is inserted where an `@` mention, an issue
+  reference, an autolink (`://`, `www.`), a markdown link or image, a link definition or an HTML entity would start;
+  `<` becomes `‹` and a backtick `ˋ`. Checked through GitHub's own renderer: none of them renders as a link, a
+  mention, an image or inline code. Not neutralised: block-level markdown (a line indented by four spaces, a
+  heading `#`, a quote `>`, a table) and strikethrough, which only change how text looks.
+- **Within the limits**: titles at most 120 characters and diagnoses at most 2000, after neutralising.
+- **Only trusted issues are commented.** `triage()` and `plan_actions()` take a required `trust`: an `IssueTrust`
+  (the bot logins, exactly as the API returns them, for example `my-app[bot]`, compared without case, and a label
+  an issue must carry, also without case) or `None` (comment on no open issue, so every finding opens a new one).
+  The bench passes `TRUST_ANY`: its inputs carry no issue author.
+
+Not covered, so a poster must handle them: the keys `source_code`, `fingerprint` and `repo` are left raw unless they
+carry a detail (they must agree with open issues) and belong in code spans; evidence is best shown in a fenced
+block; `Triage.detected`, `summary` and `result` are raw; `engine_error` and the checked `kept`, `dropped_copies`
+and `observations` are sanitised with the same scan but not neutralised.
 
 ## Bench commands
 
@@ -231,7 +272,7 @@ A threshold file with an unknown or missing key is refused.
 The JSON report records how it was produced (`repeat`, every A1 setting, the threshold profile values) and, for each
 night and attempt: the detector's findings (title, evidence, other flags) and actions, the engine error, each kept
 explanation (diagnosis, likely cause, severity, quotes: kept so diagnoses can be graded later), why the other
-explanations were dropped (`false quote`, `no quote`, `empty`, `withheld`), a sanitised copy of each dropped one with
+explanations were dropped (`false quote`, `no quote`, `empty`, `withheld`, `markup`), a sanitised copy of each dropped one with
 its reason (`dropped_explanations`), the observations, quote and number counts, seconds, schema retries and tokens.
 The model's raw answer is never written, and a dropped explanation never reaches an issue. A finding title, an evidence line, a diagnosis, a quote, an observation or an engine error that carries an
 infrastructure detail is kept as `withheld (<reasons>)` (an explanation already caught during the triage

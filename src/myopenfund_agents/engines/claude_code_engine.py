@@ -1,15 +1,18 @@
 """claude-code engine: `claude -p` on the subscription (CLAUDE_CODE_OAUTH_TOKEN), no tools, JSON-schema output.
 
-Guards: refuses to start when any of ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, CLAUDE_CODE_USE_BEDROCK or
-CLAUDE_CODE_USE_VERTEX is set non-empty (each would bill an API account instead of the subscription), requires
-CLAUDE_CODE_OAUTH_TOKEN, never passes `--bare`, disables every tool (`--tools ""`) and every MCP server
-(`--strict-mcp-config`), runs each call in a fresh private directory with an allow-listed environment.
-The four billing variables are named in the error; any other variable from the environment (another provider or
-base-URL setting) is also cut, by the allow-list. Not guarded: an `env` block or `apiKeyHelper` in the user's
-Claude settings files, which the CLI reads itself; point CLAUDE_CONFIG_DIR at an empty directory to keep them out.
+Guards: refuses to start when any of the `BILLING_VARS` (API key or token, Bedrock, Vertex, Foundry) is set non-empty
+(each would bill an API account instead of the subscription; a base URL is cut by the allow-list), requires
+CLAUDE_CODE_OAUTH_TOKEN, never passes `--bare`, disables every tool (`--tools ""`), every MCP server
+(`--strict-mcp-config`) and every skill or slash command, loads no settings file (`--setting-sources ""`: no `env`
+block, `apiKeyHelper`, hook or plugin from user, project or local settings), saves no session to disk
+(`--no-session-persistence`: the prompt is not kept under ~/.claude/projects), and runs each call in a fresh
+private directory with an allow-listed environment plus the `CHILD_ENV_FORCED` switches (no telemetry, error
+reports, auto-update or other non-essential traffic). Any other variable from the environment is cut.
+Not guarded: managed (policy) settings, which the CLI always reads.
 The work dir base must be absolute, owned by the current user, not group/other-writable and free of CLAUDE.md,
-CLAUDE.local.md and .claude. Its parent directories are not checked: the CLI also reads CLAUDE.md there, so the
-base must not sit under a directory other users can write (e.g. /tmp).
+CLAUDE.local.md and .claude; with the default base, so must its app directory (`<cache>/myopenfund-agents`).
+Directories above are not checked: the CLI also reads CLAUDE.md there, so the base must not sit under a directory
+other users can write (e.g. /tmp).
 The call is bounded by `A1Settings.engine_timeout_s` unless `timeout_s` is given.
 """
 
@@ -34,7 +37,11 @@ Runner = Callable[[list[str], str, Mapping[str, str], float], subprocess.Complet
 TOKEN_VAR = "CLAUDE_CODE_OAUTH_TOKEN"
 API_KEY_VAR = "ANTHROPIC_API_KEY"
 # Each of these can divert the CLI off the subscription to billed usage (API key auth, Bedrock, Vertex).
-BILLING_VARS = (API_KEY_VAR, "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX")
+BILLING_VARS = (
+    API_KEY_VAR, "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+)  # fmt: skip
+# ANTHROPIC_BASE_URL and the other provider settings are not refused (some shells set them for other tools):
+# the allow-list cuts them, so the child never sees them.
 SECRET_VARS = (TOKEN_VAR, API_KEY_VAR, "ANTHROPIC_AUTH_TOKEN")
 DEFAULT_MODEL = "default"
 REASON_CHARS = 300  # longest slice of CLI output quoted in an error message
@@ -53,28 +60,45 @@ CHILD_ENV_VARS = frozenset(
         "SYSTEMROOT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PATHEXT", "COMSPEC", "TEMP", "TMP",
     )
 )  # fmt: skip
+# Set in the child whatever the parent says: a nightly job sends nothing but the request itself.
+CHILD_ENV_FORCED = {
+    "DISABLE_TELEMETRY": "1",
+    "DISABLE_ERROR_REPORTING": "1",
+    "DISABLE_AUTOUPDATER": "1",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+}
 WORKDIR_VAR = "MOF_AGENTS_CLAUDE_WORKDIR"
+APP_DIR = "myopenfund-agents"
 
 
 def child_env(env: Mapping[str, str]) -> dict[str, str]:
-    """The allow-listed subset of `env` handed to `claude -p`."""
-    return {key: value for key, value in env.items() if key in CHILD_ENV_VARS or key.startswith("LC_")}
+    """The allow-listed subset of `env` handed to `claude -p`, plus `CHILD_ENV_FORCED`."""
+    kept = {key: value for key, value in env.items() if key in CHILD_ENV_VARS or key.startswith("LC_")}
+    return {**kept, **CHILD_ENV_FORCED}
 
 
-def work_base(env: Mapping[str, str]) -> Path:
-    """Where the per-call directories go: `MOF_AGENTS_CLAUDE_WORKDIR`, else `$XDG_CACHE_HOME/myopenfund-agents/run`,
-    else `~/.cache/myopenfund-agents/run`. Never the shared temp dir: the CLI reads CLAUDE.md in parent directories."""
+def work_dirs(env: Mapping[str, str]) -> list[Path]:
+    """The directories this app owns, outermost first; the last is the base of the per-call directories:
+    `MOF_AGENTS_CLAUDE_WORKDIR` alone, else `<cache>/myopenfund-agents` and its `run`, where `<cache>` is
+    `$XDG_CACHE_HOME`, else `~/.cache`. Never the shared temp dir: the CLI reads CLAUDE.md in parent directories."""
     if env.get(WORKDIR_VAR):
         chosen = Path(env[WORKDIR_VAR]).expanduser()
         if not chosen.is_absolute():  # a relative base would follow whatever directory the process starts in
             raise EngineError(f"claude-code: {WORKDIR_VAR} must be an absolute path")
-        return chosen
+        return [chosen]
     cache = env.get("XDG_CACHE_HOME")
     if cache and Path(cache).is_absolute():  # the XDG spec says to ignore a relative path
         root = Path(cache)
     else:
         root = (Path(env["HOME"]) if env.get("HOME") else Path.home()) / ".cache"
-    return root / "myopenfund-agents" / "run"
+    if not root.is_absolute():  # a relative HOME would follow whatever directory the process starts in
+        raise EngineError("claude-code: the work dir base must be an absolute path; set HOME or XDG_CACHE_HOME")
+    return [root / APP_DIR, root / APP_DIR / "run"]
+
+
+def work_base(env: Mapping[str, str]) -> Path:
+    """Where the per-call directories go (see `work_dirs`)."""
+    return work_dirs(env)[-1]
 
 
 PLANTED = ("CLAUDE.md", "CLAUDE.local.md", ".claude")  # what the CLI would read in the parent of the per-call directory
@@ -98,9 +122,12 @@ def check_base(base: Path) -> None:
 def _run(cmd: list[str], stdin_text: str, env: Mapping[str, str], timeout_s: float) -> subprocess.CompletedProcess:
     """Run in a fresh private (0700) directory under `work_base(env)`, removed afterwards, so no planted CLAUDE.md
     or .claude/settings.json is picked up; the child gets only `child_env(env)`."""
-    base = work_base(env)
-    base.mkdir(mode=0o700, parents=True, exist_ok=True)  # leaves an existing directory as it is
-    check_base(base)
+    dirs = work_dirs(env)
+    dirs[0].parent.mkdir(parents=True, exist_ok=True)  # not ours (e.g. ~/.cache): its mode is left to the user
+    for owned in dirs:
+        owned.mkdir(mode=0o700, exist_ok=True)  # leaves an existing directory as it is, hence the check
+        check_base(owned)
+    base = dirs[-1]
     with tempfile.TemporaryDirectory(prefix="mof-claude-", dir=base, ignore_cleanup_errors=True) as workdir:
         return subprocess.run(
             cmd,
@@ -286,6 +313,10 @@ class ClaudeCodeEngine:
             "--tools",
             "",
             "--strict-mcp-config",
+            "--disable-slash-commands",
+            "--setting-sources",
+            "",
+            "--no-session-persistence",
             "--system-prompt",
             explain_instructions(self._settings),
         ]

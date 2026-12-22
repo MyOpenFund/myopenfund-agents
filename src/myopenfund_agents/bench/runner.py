@@ -25,6 +25,7 @@ from myopenfund_agents.bench.score import (
     score_night,
     verdicts,
 )
+from myopenfund_agents.core.actions import TRUST_ANY
 from myopenfund_agents.core.detector import Detected, detect
 from myopenfund_agents.core.summary import build_summary
 from myopenfund_agents.core.triage import Triage, triage
@@ -93,7 +94,8 @@ def run_night(
     attempts: list[Attempt] = []
     for _ in range(repeat):
         start = time.monotonic()
-        t = triage(night.inputs, engine, settings, repos, DEFAULT_REPO, deny or DenyList())
+        # bench inputs carry no issue author: every open issue of a night is the bench's own
+        t = triage(night.inputs, engine, settings, repos, DEFAULT_REPO, deny or DenyList(), trust=TRUST_ANY)
         attempts.append(_attempt(t, time.monotonic() - start))
     return score_night(night, attempts)
 

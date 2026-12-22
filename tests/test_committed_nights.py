@@ -7,7 +7,7 @@ import pytest
 from myopenfund_agents.bench.fixtures import Night
 from myopenfund_agents.bench.runner import DEFAULT_CORPUS_REPOS, DEFAULT_REPO, repo_of, run_night
 from myopenfund_agents.bench.traps import load_bench
-from myopenfund_agents.core.actions import plan_actions
+from myopenfund_agents.core.actions import TRUST_ANY, plan_actions
 from myopenfund_agents.core.detector import detect
 from myopenfund_agents.core.findings import Findings
 from myopenfund_agents.core.summary import build_summary
@@ -64,6 +64,7 @@ def test_detector_matches_every_committed_night(night: Night) -> None:
         DEFAULT_REPO,
         settings,
         no_run=summary.no_run,
+        trust=TRUST_ANY,
     )
     actions = [(a.kind.value, a.finding.source_code, a.finding.category.value) for a in planned]
     assert sorted(actions) == sorted((a.kind, a.source_code, a.category.value) for a in night.expected.actions)

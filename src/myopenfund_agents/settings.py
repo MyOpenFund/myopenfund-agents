@@ -21,6 +21,8 @@ _INT_MIN = {
     "engine_error_max_chars": 1,
     "feedback_errors_max": 1,
 }
+# Highest accepted value: a bound on how many model calls one night can make (attempts = retries + 1).
+_INT_MAX = {"max_schema_retries": 10}
 _TRUE = frozenset({"1", "true", "yes", "on"})
 _FALSE = frozenset({"0", "false", "no", "off"})
 
@@ -49,6 +51,14 @@ class A1Settings:
     observation_max_chars: int = 300  # longest accepted observation
     feedback_errors_max: int = 5  # validation errors named to the model when it is asked to answer again
     engine_error_max_chars: int = 500  # longest engine error text kept on a triage (after sanitising)
+    # drop an explanation whose diagnosis has a link or an @ mention the model was not shown
+    drop_unseen_markup: bool = True
+
+    def __post_init__(self) -> None:
+        for name, ceiling in _INT_MAX.items():  # also when built in code, not only from the environment
+            value = getattr(self, name)
+            if not 0 <= value <= ceiling:
+                raise ValueError(f"{name} must be between 0 and {ceiling}, got {value!r}")
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "A1Settings":
@@ -93,6 +103,8 @@ def _check_range(env_name: str, field: str, value: int | float) -> None:
             raise ValueError(f"{env_name}: must be > {_FLOAT_MIN_EXCLUSIVE}, got {value!r}")
     elif value < (floor := _INT_MIN.get(field, 0)):
         raise ValueError(f"{env_name}: must be >= {floor}, got {value!r}")
+    elif field in _INT_MAX and value > _INT_MAX[field]:
+        raise ValueError(f"{env_name}: must be <= {_INT_MAX[field]}, got {value!r}")
 
 
 def _check_cross_fields(s: A1Settings) -> None:

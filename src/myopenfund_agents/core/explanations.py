@@ -8,13 +8,15 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from myopenfund_agents.core.actions import SEVERITY_RANK
 from myopenfund_agents.core.detector import Detected
-from myopenfund_agents.core.findings import Category, Finding, Severity
+from myopenfund_agents.core.findings import DIAGNOSIS_MAX_LENGTH, Category, Finding, Severity
 from myopenfund_agents.core.prompt import shown_evidence, shown_summary
-from myopenfund_agents.sanitise import DenyList, violations, withheld
+from myopenfund_agents.core.publish import infra_reasons, unseen_markup, withhold
+from myopenfund_agents.sanitise import DenyList
 from myopenfund_agents.settings import A1Settings
 
-DIAGNOSIS_MAX = 2000
+DIAGNOSIS_MAX = DIAGNOSIS_MAX_LENGTH
 FALSE_QUOTE = "false quote"
+MARKUP = "markup"
 NO_QUOTE = "no quote"
 WITHHELD = "withheld"
 
@@ -112,12 +114,13 @@ def _unknown_numbers(text: str, known: set[str]) -> int:
 
 
 def _safe_copy(e: Explanation, deny: DenyList) -> Explanation:
-    quotes = [q.model_copy(update={"text": withheld(q.text, deny)}) for q in e.quotes]
-    return e.model_copy(update={"diagnosis": withheld(e.diagnosis, deny), "quotes": quotes})
+    quotes = [q.model_copy(update={"text": withhold(q.text, deny)}) for q in e.quotes]
+    return e.model_copy(update={"diagnosis": withhold(e.diagnosis, deny), "quotes": quotes})
 
 
 def check(e: Explanations, detected: list[Detected], summary_text: str, settings: A1Settings, deny: DenyList) -> Checked:
-    """Keep the explanations whose quotes are really in the summary or in an evidence line, if the sanitiser agrees."""
+    """Keep the explanations whose quotes are really in the summary or in an evidence line, if the sanitiser agrees
+    and (with `drop_unseen_markup`) the diagnosis has no link or mention the model was not shown."""
     ids = {d.finding_id for d in detected}
     # What the model was shown. One text per evidence line: a quote never spans two of them.
     texts = [shown_summary(summary_text), *(line for d in detected for line in shown_evidence(d))]
@@ -146,13 +149,15 @@ def check(e: Explanations, detected: list[Detected], summary_text: str, settings
             dropped[x.finding_id] = NO_QUOTE
         elif good < len(x.quotes):
             dropped[x.finding_id] = FALSE_QUOTE
-        elif any(violations(t, deny) for t in [x.diagnosis, *(q.text for q in x.quotes)]):
+        elif any(infra_reasons(t, deny) for t in [x.diagnosis, *(q.text for q in x.quotes)]):
             dropped[x.finding_id] = WITHHELD
+        elif settings.drop_unseen_markup and unseen_markup(x.diagnosis, texts):
+            dropped[x.finding_id] = MARKUP
         else:
             kept[x.finding_id] = x
         if x.finding_id in dropped:
             copies[x.finding_id] = _safe_copy(x, deny)
-    observations = [o for o in e.observations if len(o) <= settings.observation_max_chars and not violations(o, deny)][
+    observations = [o for o in e.observations if len(o) <= settings.observation_max_chars and not infra_reasons(o, deny)][
         : settings.observations_max
     ]
     return Checked(kept, dropped, copies, observations, total, exact, unknown)
