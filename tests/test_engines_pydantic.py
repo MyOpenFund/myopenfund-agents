@@ -134,7 +134,7 @@ def test_factory_defaults_to_pydantic_ai_and_rejects_unknown():
 
 def test_factory_missing_provider_package():
     with pytest.raises(EngineError, match=r"pydantic-ai \(anthropic:claude-x\)") as info:
-        engine_from_env(A1Settings(), {"MOF_AGENTS_MODEL": "anthropic:claude-x"})
+        engine_from_env(A1Settings(), {"MOF_AGENTS_MODEL": "anthropic:claude-x", "MOF_AGENTS_ALLOW_PAID_API": "1"})
     assert isinstance(info.value.__cause__, ImportError)
 
 
@@ -339,3 +339,27 @@ def test_explain_seconds_measure_the_run(monkeypatch):
     monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
     model, _ = scripted(EXPLAINED)
     assert PydanticAIEngine(model, A1Settings()).explain("P", IDS).seconds == 4.5
+
+
+# --- paid-usage guard ------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("flag", [None, "", "0", "false", "no"])
+def test_factory_refuses_a_hosted_model_string_without_opt_in(flag):
+    env = {"MOF_AGENTS_MODEL": "openai:gpt-4o-mini", "OPENAI_API_KEY": "sk-stray-key"}
+    if flag is not None:
+        env["MOF_AGENTS_ALLOW_PAID_API"] = flag
+    with pytest.raises(EngineError, match="MOF_AGENTS_BASE_URL.*MOF_AGENTS_ALLOW_PAID_API") as info:
+        engine_from_env(A1Settings(), env)
+    assert "sk-stray-key" not in str(info.value)
+
+
+@pytest.mark.parametrize("flag", ["1", "true", "YES", "on"])
+def test_factory_accepts_a_hosted_model_string_with_opt_in(flag):
+    env = {"MOF_AGENTS_MODEL": "test", "MOF_AGENTS_ALLOW_PAID_API": flag}
+    assert engine_from_env(A1Settings(), env).name == "pydantic-ai"
+
+
+def test_factory_refuses_a_bad_opt_in_value():
+    with pytest.raises(EngineError, match="MOF_AGENTS_ALLOW_PAID_API"):
+        engine_from_env(A1Settings(), {"MOF_AGENTS_MODEL": "test", "MOF_AGENTS_ALLOW_PAID_API": "maybe"})

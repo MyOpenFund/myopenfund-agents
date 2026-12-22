@@ -1,7 +1,7 @@
 """claude-code engine: `claude -p` on the subscription (CLAUDE_CODE_OAUTH_TOKEN), no tools, JSON-schema output.
 
-Guards: refuses to start when any of the `BILLING_VARS` (API key or token, Bedrock, Vertex, Foundry, a base URL) is
-set non-empty (each would bill an API account instead of the subscription, or send the prompt elsewhere), requires
+Guards: refuses to start when any of the `BILLING_VARS` (API key or token, Bedrock, Vertex, Foundry) is set non-empty
+(each would bill an API account instead of the subscription; a base URL is cut by the allow-list), requires
 CLAUDE_CODE_OAUTH_TOKEN, never passes `--bare`, disables every tool (`--tools ""`), every MCP server
 (`--strict-mcp-config`) and every skill or slash command, loads no settings file (`--setting-sources ""`: no `env`
 block, `apiKeyHelper`, hook or plugin from user, project or local settings), saves no session to disk
@@ -37,11 +37,11 @@ Runner = Callable[[list[str], str, Mapping[str, str], float], subprocess.Complet
 TOKEN_VAR = "CLAUDE_CODE_OAUTH_TOKEN"
 API_KEY_VAR = "ANTHROPIC_API_KEY"
 # Each of these can divert the CLI off the subscription to billed usage (API key auth, Bedrock, Vertex).
-# A base URL is refused too: it would send the prompt and token to another endpoint (a proxy, a billed gateway).
 BILLING_VARS = (
     API_KEY_VAR, "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
-    "ANTHROPIC_BASE_URL",
 )  # fmt: skip
+# ANTHROPIC_BASE_URL and the other provider settings are not refused (some shells set them for other tools):
+# the allow-list cuts them, so the child never sees them.
 SECRET_VARS = (TOKEN_VAR, API_KEY_VAR, "ANTHROPIC_AUTH_TOKEN")
 DEFAULT_MODEL = "default"
 REASON_CHARS = 300  # longest slice of CLI output quoted in an error message

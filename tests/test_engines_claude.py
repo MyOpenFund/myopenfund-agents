@@ -1016,7 +1016,10 @@ def test_runner_creates_the_app_directories_private(monkeypatch, home):
     assert (app / "run").stat().st_mode & 0o777 == 0o700
 
 
-@pytest.mark.parametrize("var", ["CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_BASE_URL"])
-def test_claude_more_billing_vars_refused(var):
-    with pytest.raises(EngineError, match=var):
-        check_env({**ENV, var: "1"})
+def test_claude_foundry_refused_and_base_url_cut(monkeypatch, home):
+    with pytest.raises(EngineError, match="CLAUDE_CODE_USE_FOUNDRY"):
+        check_env({**ENV, "CLAUDE_CODE_USE_FOUNDRY": "1"})
+    fake = RecordingRun()
+    monkeypatch.setattr(subprocess, "run", fake)
+    ClaudeCodeEngine(A1Settings(), env={**ENV, "HOME": str(home), "ANTHROPIC_BASE_URL": "http://gw"}).explain(PROMPT, IDS)
+    assert "ANTHROPIC_BASE_URL" not in fake.kwargs["env"]

@@ -11,6 +11,7 @@ engine is chosen **by environment only**; nothing in the code or the bench picks
 | `MOF_AGENTS_MODEL` | model name (required for `pydantic-ai`; optional for `claude-code`) |
 | `MOF_AGENTS_BASE_URL` | OpenAI-compatible endpoint (`pydantic-ai` only) |
 | `MOF_AGENTS_API_KEY` | key for that endpoint (`pydantic-ai` with `MOF_AGENTS_BASE_URL` only) |
+| `MOF_AGENTS_ALLOW_PAID_API` | `true` to accept a `pydantic-ai` model string without `MOF_AGENTS_BASE_URL` (billed to a provider key) |
 | `MOF_AGENTS_CLAUDE_WORKDIR` | parent of the per-call working directories (`claude-code` only; default `~/.cache/myopenfund-agents/run`) |
 
 ## Three ways to plug a model
@@ -36,7 +37,11 @@ provider's usual variable:
 export MOF_AGENTS_ENGINE=pydantic-ai
 export MOF_AGENTS_MODEL=openai:gpt-4o-mini
 export OPENAI_API_KEY=<your key>
+export MOF_AGENTS_ALLOW_PAID_API=true
 ```
+
+Without `MOF_AGENTS_ALLOW_PAID_API=true` this path is refused: a key left in the environment for another tool must
+never bill by accident.
 
 The package ships the OpenAI provider only; another provider's model string needs its pydantic-ai extra
 installed alongside. Every call is billed to your key.
@@ -50,27 +55,30 @@ unset ANTHROPIC_API_KEY
 # optional: export MOF_AGENTS_MODEL=<model alias>
 ```
 
-The engine runs the `claude` CLI with no tools and no MCP server. It refuses to start when
-`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK` or `CLAUDE_CODE_USE_VERTEX` is set
-(any of them would bill an API account instead of the subscription), and when `CLAUDE_CODE_OAUTH_TOKEN`
-is missing. Your own hooks, plugins and user `CLAUDE.md` still load: point `CLAUDE_CONFIG_DIR` at an empty
-directory to keep them out of A1. Each call runs in a fresh private (0700) directory, removed afterwards, under
+The engine runs the `claude` CLI with no tools, no MCP server, no skill or slash command
+(`--disable-slash-commands`), no settings file (`--setting-sources ""`: no `env` block, `apiKeyHelper`, hook or
+plugin from user, project or local settings; a `model` set there is ignored too, so `default` is the CLI's own
+default) and no session saved to disk (`--no-session-persistence`: the prompt is not kept under
+`~/.claude/projects`). Checked offline on CLI 2.1.353; a user `~/.claude/CLAUDE.md` did not reach the request either.
+Managed (policy) settings still apply. It refuses to start when `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
+`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` or `CLAUDE_CODE_USE_FOUNDRY` is set (any of them would bill an
+API account instead of the subscription), and when `CLAUDE_CODE_OAUTH_TOKEN` is missing. Each call runs in a fresh private (0700) directory, removed afterwards, under
 `MOF_AGENTS_CLAUDE_WORKDIR` if set, else `$XDG_CACHE_HOME/myopenfund-agents/run`, else
 `~/.cache/myopenfund-agents/run` (never the shared temp directory, since the CLI also reads a `CLAUDE.md` in parent
 directories). Point `MOF_AGENTS_CLAUDE_WORKDIR` only at a directory you alone can write, never a shared location:
 the setting must be an absolute path (`~` is expanded), and the engine refuses to run when the base is not owned by
-you, is writable by group or others, or contains a `CLAUDE.md`, `CLAUDE.local.md` or `.claude` entry. Known limit:
-the parent directories of the base are not checked, and the CLI also reads `CLAUDE.md` from them, so the base must
+you, is writable by group or others, or contains a `CLAUDE.md`, `CLAUDE.local.md` or `.claude` entry. With the
+default base the same holds for its app directory (`<cache>/myopenfund-agents`); both are created 0700, and a
+relative `HOME` is refused. Known limit: the directories above are not checked, and the CLI also reads `CLAUDE.md` from them, so the base must
 not sit under a directory other users can write (such as `/tmp`).
 The CLI sees only an allow-list of variables: `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CONFIG_DIR`, proxy
 and CA settings (`HTTP(S)_PROXY`, `NO_PROXY`, `ALL_PROXY` in either case, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`,
 `SSL_CERT_DIR`) and process basics (`PATH`, `HOME`, `LANG`, `LC_*`, `TMPDIR`, `XDG_CONFIG_HOME`, `USER`, `LOGNAME`,
 `SHELL`, `TZ`; on Windows `SYSTEMROOT`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `PATHEXT`, `COMSPEC`, `TEMP`,
-`TMP`); no other variable (MCP or GitHub token, cloud credentials) reaches it. So beyond the four variables
-above, any other billing or endpoint variable set in the environment (another provider switch, a base URL) is
-cut too. Not guarded: an `env` block or an `apiKeyHelper` in your Claude settings files, which the CLI reads
-itself and could set an API key or provider that way; point `CLAUDE_CONFIG_DIR` at an empty directory to rule
-them out. Reports name the model that answered, also when none is configured.
+`TMP`); no other variable (MCP or GitHub token, cloud credentials) reaches it. So beyond the variables above, any
+other billing or endpoint variable set in the environment (another provider switch, `ANTHROPIC_BASE_URL`) is cut
+too. The child always gets `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, `DISABLE_AUTOUPDATER` and
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` set to `1`. Reports name the model that answered, also when none is configured.
 
 > A subscription is for your **own, individual use**: run this engine on your own machine for your own
 > instance only. Do not share a token, put it in CI, or serve other people with it; use an API key for that.
@@ -101,7 +109,7 @@ at or above a non-zero `CADENCE_NEW_MAX_DAYS`.
 | `ERROR_SAMPLES_PER_SOURCE` | 3 | error samples kept per source |
 | `GENERAL_OUTAGE_MIN_SOURCES` | 5 | more sources than this with the same category (never `cadence_overdue` or `unknown`), or matched by the detector's failed-run row, are grouped as one general outage |
 | `MAX_NEW_ISSUES_PER_RUN` | 5 | above this, new issues collapse into one summary issue that carries **titles only** (with their fingerprints): no diagnosis, explanation or evidence line |
-| `MAX_SCHEMA_RETRIES` | 2 | retries when the model output fails the schema or names an unknown finding id; the retry tells the model only fixed wording (never its own text or the CLI's output) |
+| `MAX_SCHEMA_RETRIES` | 2 | at most 10; retries when the model output fails the schema or names an unknown finding id; the retry tells the model only fixed wording (never its own text or the CLI's output) |
 | `TEMPERATURE` | 0.0 | model temperature |
 | `EXPLAIN_GREEN_NIGHTS` | false | `true` or `false`: also ask the model about a night with no finding (observations only) |
 | `QUOTE_MIN_CHARS` | 8 | a quote shorter than this (whitespace collapsed) counts as a false quote |

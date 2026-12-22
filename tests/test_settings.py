@@ -97,3 +97,10 @@ def test_env_cross_field_edges_accepted():
     # 0 = no upper bound: any grace is fine
     s = A1Settings.from_env({"MOF_AGENTS_A1_CADENCE_GRACE_DAYS": "30", "MOF_AGENTS_A1_CADENCE_NEW_MAX_DAYS": "0"})
     assert s.cadence_grace_days == 30 and s.cadence_new_max_days == 0
+
+
+def test_schema_retries_have_a_ceiling():
+    """One night must never make an unbounded number of model calls."""
+    with pytest.raises(ValueError, match="MOF_AGENTS_A1_MAX_SCHEMA_RETRIES: must be <= 10"):
+        A1Settings.from_env({"MOF_AGENTS_A1_MAX_SCHEMA_RETRIES": "100000"})
+    assert A1Settings.from_env({"MOF_AGENTS_A1_MAX_SCHEMA_RETRIES": "10"}).max_schema_retries == 10
