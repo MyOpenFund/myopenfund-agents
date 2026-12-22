@@ -30,7 +30,7 @@ SourceCode = Annotated[str, AfterValidator(_plain_code)]
 
 class _Row(BaseModel):
     # hide_input_in_errors: a refused value (a source code, an error sample) may carry an infra detail
-    model_config = ConfigDict(extra="allow", hide_input_in_errors=True)
+    model_config = ConfigDict(extra="allow", hide_input_in_errors=True, validate_assignment=True)
 
 
 class RunRow(_Row):

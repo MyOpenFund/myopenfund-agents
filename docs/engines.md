@@ -141,8 +141,10 @@ never hidden. Long overdue cadence series are counted and their sources named, n
 
 `triage()` returns `findings` and `actions` that are safe to publish as they are, on a public issue:
 
-- **Plain source codes.** A night whose rows carry a source code outside `[a-z0-9._-]+` is refused when it is
-  read (`NightInputs`), without echoing the value: a code is a key of fingerprints, repo routing and titles.
+- **Plain source codes.** A source code outside `[a-z0-9._-]+` is refused wherever it enters: a night's rows
+  (`NightInputs`, committed nights, assignments), `bench-capture` (`--sources` or the corpus list, before any other
+  call) and trap recipes. The message never echoes the value: a code is a key of fingerprints, repo routing and
+  titles.
 
 - **No infrastructure detail.** Every title, diagnosis line and evidence line that the sanitiser flags (built-in
   checks and the deny-list) is replaced by `withheld (<reasons>)`; when the texts are clean alone but not joined (a
@@ -207,7 +209,7 @@ whole. When newer rows push the night out of the server's newest-first page, the
 `until` (needs a `vault_runs_status` that supports it), and refuses if the page is still cut. The captured
 night has no expected answer yet: fill and validate `expected.json` and set
 `meta.validated_by` to the name of the person who validated it before committing it (CI refuses a committed night
-that is neither a trap nor validated, and a `validated_by` that mentions an agent or a delegation).
+that is neither a trap nor validated, and a `validated_by` that is not a plain name such as `Marc`).
 
 ### Traps
 
