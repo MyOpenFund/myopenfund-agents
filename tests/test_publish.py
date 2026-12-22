@@ -204,3 +204,27 @@ def test_neutralising_never_creates_an_infra_detail():
 def test_ordinary_diagnoses_are_not_markup(diagnosis):
     shown = ["sample: GET https://bank.example/docs 404"]
     assert unseen_markup(diagnosis, shown) is False
+
+
+# --- second review --------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text", [">www.evil.example", "|www.evil.example|x|", "-www.evil.example", "www.evil.example"])
+def test_www_is_broken_wherever_gfm_could_autolink_it(text):
+    assert "www" + WJ in neutralise(text)
+
+
+def test_www_inside_a_path_or_a_name_is_left_alone():
+    assert neutralise("/srv/www.old") == "/srv/www.old" and neutralise("a.www.b") == "a.www.b"
+
+
+@pytest.mark.parametrize("mark", ["\u2009", "\u200a", "\u202f", "\U0001d159", "\ufffc"])
+def test_thin_spaces_and_blank_symbols_do_not_hide_a_host(mark):
+    assert infra_reasons(f"host nas.{mark}internal down", NAS)
+
+
+def test_the_joined_body_is_scanned_again_after_the_cut():
+    f = _f(title=("@a " * 37 + "password: n")[:120], diagnosis="hunter2secret follows")
+    out = publishable(f, DENY)
+    assert publishable(out, DENY) == out
+    assert violations("\n".join([out.title, out.diagnosis, *out.evidence]), DENY) == []

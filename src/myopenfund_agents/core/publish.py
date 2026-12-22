@@ -8,8 +8,9 @@ becomes `ˋ` (U+02CB), so no code span or fence can hide or reshape text. Runs o
 fence); a strikethrough may still render, which is cosmetic. Checked through GitHub's own renderer
 (`gh api markdown`, gfm mode, repo context) on 2026-12-22.
 
-Keys are left raw: `source_code`, and the fingerprint and repo built from it, must agree with each other and with
-open issues. A poster renders them as code, never as markdown.
+Keys: `source_code`, and the fingerprint and repo built from it, must agree with each other and with open issues,
+so they are not neutralised; `triage()` replaces a code carrying an infra detail by a stable `withheld-<hash>` key.
+A poster renders keys as code, never as markdown.
 """
 
 import re
@@ -25,7 +26,8 @@ _DROPPED = frozenset({"Cc", "Cf", "Co", "Cs", "Cn"})
 # Characters outside those categories that render as nothing or as a blank: the combining grapheme joiner, Hangul and
 # Khmer fillers, Mongolian variation selectors, the braille blank; variation selectors are ranges (see `_blank`).
 _BLANKS = frozenset("\u034f\u115f\u1160\u17b4\u17b5\u180b\u180c\u180d\u180e\u180f\u2800\u3164\uffa0")
-_MARKS = frozenset({"Mn", "Me"})  # combining marks: kept in text, ignored by the second scan of `infra_reasons`
+# Ignored by the last scan of `infra_reasons` (kept in the text): combining marks, symbols, spaces other than " ".
+_SKELETON_DROPPED = frozenset({"Mn", "Me", "So", "Zs"})
 
 # Where a joiner goes: right after the character a live form starts with, when what follows would make it live.
 _BREAKS = [
@@ -34,7 +36,7 @@ _BREAKS = [
     re.compile(r"(?i)(?<![A-Za-z0-9])GH-(?=[0-9])"),
     re.compile(r"&(?=[#A-Za-z])"),  # HTML entities (&#64; is @)
     re.compile(r":(?=/)"),  # scheme://
-    re.compile(r"(?i)(?<![^\s*_~(])www(?=\.)"),  # www. autolinks start a line or follow a space, *, _, ~ or (
+    re.compile(r"(?i)(?<![A-Za-z0-9_/.\\])www(?=\.)"),  # www. autolinks; never inside a path or a dotted name
     re.compile(r"\](?=[(:\[])"),  # inline, reference and full-reference links and images; link definitions
     re.compile(r"~(?=~)"),  # tilde fences, strikethrough
 ]
@@ -67,10 +69,10 @@ def strip_invisible(text: str) -> str:
 
 
 def infra_reasons(text: str, deny: DenyList) -> list[str]:
-    """What the sanitiser finds in the text, or in it once every invisible character and combining mark is gone:
-    a mark the strip keeps must not hide an address either."""
+    """What the sanitiser finds in the text, or in it once every invisible character, combining mark, symbol and
+    non-ASCII space is gone: nothing the strip keeps may hide an address either."""
     stripped = strip_invisible(text)
-    skeleton = "".join(ch for ch in stripped if unicodedata.category(ch) not in _MARKS)
+    skeleton = "".join(ch for ch in stripped if ch == " " or unicodedata.category(ch) not in _SKELETON_DROPPED)
     return sorted(set(violations(text, deny)) | set(violations(stripped, deny)) | set(violations(skeleton, deny)))
 
 
@@ -128,6 +130,10 @@ def publishable(f: Finding, deny: DenyList) -> Finding:
             "evidence": [_final(neutralise(e), deny) for e in w.evidence],
         }
     )
+    joined = infra_reasons("\n".join([out.title, out.diagnosis, *out.evidence]), deny)
+    if joined:  # a cut can also make a detail across two texts ("password: n" cut to "password: ")
+        marker = f"withheld ({', '.join(joined)})"
+        out = out.model_copy(update={"title": marker[:TITLE_MAX_LENGTH], "diagnosis": marker, "evidence": [marker]})
     return f if out == f else out
 
 

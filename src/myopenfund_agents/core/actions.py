@@ -29,10 +29,13 @@ class IssueTrust:
     label: str  # compared without case, as GitHub does
 
     def __post_init__(self) -> None:
-        if not isinstance(self.authors, frozenset) or not all(isinstance(a, str) and a for a in self.authors):
+        if not isinstance(self.authors, frozenset) or not all(isinstance(a, str) for a in self.authors):
             raise TypeError("IssueTrust.authors must be a frozenset of logins")  # a bare string would accept "m"
-        if not self.label:
-            raise ValueError("IssueTrust.label must not be empty")
+        if not isinstance(self.label, str):
+            raise TypeError("IssueTrust.label must be a string")
+        for value in (*self.authors, self.label):
+            if not value or value != value.strip():
+                raise ValueError(f"IssueTrust: blank or padded value {value!r}")
 
     def accepts(self, issue: OpenIssue) -> bool:
         logins = {a.casefold() for a in self.authors}

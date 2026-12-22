@@ -145,10 +145,11 @@ never hidden. Long overdue cadence series are counted and their sources named, n
   checks and the deny-list) is replaced by `withheld (<reasons>)`; when the texts are clean alone but not joined (a
   secret split over two lines), every text of the finding becomes the marker. Control, format and blank characters
   (zero-width, bidi overrides, variation selectors, fillers, the braille blank) are removed first, and each text is
-  also scanned with combining marks removed, so none of them can hide an address. Each text is scanned once more
+  also scanned with combining marks, symbols and non-ASCII spaces removed, so none of them can hide an address. Each text is scanned once more
   after neutralising and cutting, since a cut can make a detail (`/srv/database` cut to `/srv/data`).
 - **The engine sees the same withheld texts**: the night summary line by line and the findings' evidence. A source
-  code that itself carries a detail becomes `withheld`, in the prompt and in the plans' keys. A model diagnosis is
+  code that itself carries a detail becomes `withheld-<8 hex of its SHA-256>` in the prompt and in the plans' keys:
+distinct per source, stable across nights, and routed to the source's repo. A model diagnosis is
   checked the same way: one hiding a detail is dropped as `withheld`, not counted as explained.
 - **No live inline GitHub markup.** An invisible word joiner (U+2060) is inserted where an `@` mention, an issue
   reference, an autolink (`://`, `www.`), a markdown link or image, a link definition or an HTML entity would start;
@@ -163,8 +164,8 @@ never hidden. Long overdue cadence series are counted and their sources named, n
 
 Not covered, so a poster must handle them: the keys `source_code`, `fingerprint` and `repo` are left raw unless they
 carry a detail (they must agree with open issues) and belong in code spans; evidence is best shown in a fenced
-block; `Triage.detected`, `summary`, `result`, `engine_error` (sanitised only) and the checked `kept`,
-`dropped_copies` and `observations` (sanitised only) are not neutralised.
+block; `Triage.detected`, `summary` and `result` are raw; `engine_error` and the checked `kept`, `dropped_copies`
+and `observations` are sanitised with the same scan but not neutralised.
 
 ## Bench commands
 

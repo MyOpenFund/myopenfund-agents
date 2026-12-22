@@ -51,13 +51,14 @@ class A1Settings:
     observation_max_chars: int = 300  # longest accepted observation
     feedback_errors_max: int = 5  # validation errors named to the model when it is asked to answer again
     engine_error_max_chars: int = 500  # longest engine error text kept on a triage (after sanitising)
-    # drop an explanation whose diagnosis has a link, mention or issue reference the model was not shown
+    # drop an explanation whose diagnosis has a link or an @ mention the model was not shown
     drop_unseen_markup: bool = True
 
     def __post_init__(self) -> None:
         for name, ceiling in _INT_MAX.items():  # also when built in code, not only from the environment
-            if getattr(self, name) > ceiling:
-                raise ValueError(f"{name} must be <= {ceiling}, got {getattr(self, name)!r}")
+            value = getattr(self, name)
+            if not 0 <= value <= ceiling:
+                raise ValueError(f"{name} must be between 0 and {ceiling}, got {value!r}")
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "A1Settings":

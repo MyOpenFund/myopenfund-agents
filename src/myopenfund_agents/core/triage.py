@@ -7,6 +7,7 @@ An alert never waits for the model: the actions are planned from the detected fi
 called, and any failure of the model leaves them as they are (spec sections 2 and 4).
 """
 
+import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
@@ -103,14 +104,20 @@ def _reworded(base: list[Action], explained: list[Action]) -> list[Action]:
     return out
 
 
-WITHHELD_SOURCE = "withheld"
+def safe_code(code: str, deny: DenyList) -> str:
+    """The code, or `withheld-<8 hex of its SHA-256>` when it carries an infra detail: distinct per source and stable
+    across nights, so fingerprints neither merge two sources nor change, and nothing of the code is shown."""
+    if not infra_reasons(code, deny):
+        return code
+    return "withheld-" + hashlib.sha256(code.encode("utf-8")).hexdigest()[:8]
 
 
 def _safe(f: Finding, deny: DenyList) -> Finding:
-    """The finding with its texts withheld; a source code that itself carries an infra detail becomes `withheld`,
-    so it reaches neither the engine nor a key (fingerprint, repo lookup) of the plans."""
+    """The finding with its texts withheld and its source code made safe (see `safe_code`), so a detail reaches
+    neither the engine nor a key (fingerprint, repo lookup) of the plans."""
     w = withhold_finding(f, deny)
-    return w.model_copy(update={"source_code": WITHHELD_SOURCE}) if infra_reasons(w.source_code, deny) else w
+    code = safe_code(w.source_code, deny)
+    return w if code == w.source_code else w.model_copy(update={"source_code": code})
 
 
 def _publishable(t: Triage, deny: DenyList) -> Triage:
@@ -135,6 +142,7 @@ def triage(
     detected = detect(summary, settings)
     # What the engine sees and the plans are built from: every text with an infra detail withheld.
     safe = [replace(d, finding=_safe(d.finding, deny)) for d in detected]
+    repo_of = {**repo_of, **{safe_code(c, deny): r for c, r in repo_of.items()}}  # a withheld code keeps its repo
     safe_text = withhold_lines(summary.text, deny)
     safe_findings = [d.finding for d in safe]
     base = _plan(safe_findings, inputs, repo_of, default_repo, settings, summary, trust)
@@ -155,5 +163,7 @@ def triage(
         actions = _reworded(base, _plan(findings, inputs, repo_of, default_repo, settings, summary, trust))
     except Exception as exc:  # noqa: BLE001 - whatever the model side does, the alert goes out
         text = error_text(exc, deny, settings.engine_error_max_chars)
+        if infra_reasons(text, deny):  # hidden from the plain scan by an invisible character
+            text = f"withheld ({', '.join(infra_reasons(text, deny))})"[: settings.engine_error_max_chars]
         return _publishable(Triage(detected, safe_findings, base, None, text, result, summary), deny)
     return _publishable(Triage(detected, findings, actions, checked, None, result, summary), deny)

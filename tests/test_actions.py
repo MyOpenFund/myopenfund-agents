@@ -237,3 +237,11 @@ def test_issue_trust_edges():
     assert trust.accepts(issue)  # logins and labels compare without case on GitHub
     assert not trust.accepts(issue.model_copy(update={"author": "mybot"}))  # the exact login the API returns
     assert not IssueTrust(authors=frozenset({"m"}), label="a1").accepts(issue)
+
+
+@pytest.mark.parametrize(
+    ("authors", "label"), [(frozenset({" bot "}), "a1"), (frozenset({"bot"}), " "), (frozenset({"bot"}), 1)]
+)
+def test_issue_trust_refuses_blank_or_padded_values(authors, label):
+    with pytest.raises((TypeError, ValueError)):
+        IssueTrust(authors=authors, label=label)

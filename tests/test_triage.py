@@ -555,3 +555,30 @@ def test_a_diagnosis_hiding_an_address_is_not_counted_as_explained():
                       observations=[])  # fmt: skip
     t = _run(inp, _engine(ex))
     assert t.checked is not None and set(t.checked.dropped.values()) == {"withheld"} and t.degraded
+
+
+def test_withheld_source_codes_stay_distinct_and_keep_their_repo():
+    deny = DenyList(hosts=["nas"])
+    inp = night([src_run("nasdaq", fetch_errors=3), src_run("nasa", fetch_errors=3), src_run("ok1")])
+    t = _run_repos(inp, {"nasdaq": "repo-a", "nasa": "repo-b"}, deny)
+    assert sorted(a.repo for a in t.actions) == ["repo-a", "repo-b"]
+    assert len({a.fingerprint for a in t.actions}) == 2 and all("nas" not in a.fingerprint for a in t.actions)
+    again = _run_repos(inp, {"nasdaq": "repo-a", "nasa": "repo-b"}, deny)
+    assert [a.fingerprint for a in again.actions] == [a.fingerprint for a in t.actions]  # stable across nights
+
+
+def _run_repos(inp, repos, deny):
+    return triage(inp, None, S, repos, "orch", deny, trust=TRUST_ANY)
+
+
+def test_dropped_copies_observations_and_engine_errors_use_the_same_scan():
+    deny = DenyList(hosts=["nas.internal"])
+    inp = _inputs(("aa",))
+    hidden = "nas\u200b.internal"
+    ex = Explanations(explanations=[_exp(d, text=f"Down: {hidden}.") for d in _detected(inp)],
+                      observations=[f"see {hidden}", "fine"])  # fmt: skip
+    t = _run(inp, _engine(ex), deny=deny)
+    assert all("internal" not in c.diagnosis for c in t.checked.dropped_copies.values())
+    assert t.checked.observations == ["fine"]
+    failed = _run(inp, _engine(EngineError(f"cannot reach {hidden}")), deny=deny)
+    assert failed.engine_error is not None and "internal" not in failed.engine_error
