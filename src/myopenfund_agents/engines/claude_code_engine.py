@@ -175,7 +175,8 @@ _CATEGORY_MAX = 40  # longest refusal category quoted; the documented ones are s
 def _refusal(data: dict[str, Any]) -> RefusalError:
     details = data.get("stop_details")
     category = details.get("category") if isinstance(details, dict) else None
-    plain = isinstance(category, str) and 0 < len(category) <= _CATEGORY_MAX and category.replace("_", "").isalnum()
+    plain = isinstance(category, str) and 0 < len(category) <= _CATEGORY_MAX and category.isascii()
+    plain = plain and category.replace("_", "").isalnum()
     shown = f", category {category}" if plain else ""
     return RefusalError(f"the model refused to answer (stop_reason refusal{shown})")
 

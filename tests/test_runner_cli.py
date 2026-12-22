@@ -1055,14 +1055,29 @@ def test_pin_is_required_for_prod_only(green_history):
     assert pin_error(_fake(), "prod") is None  # an engine without an effort setting needs a model only
 
 
-def test_cli_prod_run_with_an_unpinned_model_costs_nothing(tmp_path, monkeypatch, capsys, green_history):
+@pytest.mark.parametrize(
+    ("model", "effort", "missing"), [(None, "high", "MOF_AGENTS_MODEL"), ("claude-opus-5-5", None, "MOF_AGENTS_EFFORT")]
+)
+def test_cli_prod_run_with_an_unpinned_engine_costs_nothing(
+    tmp_path, monkeypatch, capsys, green_history, model, effort, missing
+):
+    import myopenfund_agents.engines.claude_code_engine as claude_code
+
+    def no_call(*args, **kw):
+        raise AssertionError("claude was started")
+
+    monkeypatch.setattr(claude_code.subprocess, "run", no_call)
     nights = tmp_path / "nights"
     save(_known_problem_night(green_history), nights)
     for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("MOF_AGENTS_ENGINE", "claude-code")
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "fake")
-    monkeypatch.delenv("MOF_AGENTS_MODEL", raising=False)
-    monkeypatch.setenv("MOF_AGENTS_EFFORT", "high")
+    for var, value in (("MOF_AGENTS_MODEL", model), ("MOF_AGENTS_EFFORT", effort)):
+        if value is None:
+            monkeypatch.delenv(var, raising=False)
+        else:
+            monkeypatch.setenv(var, value)
     code = cli.main(["bench-run", "--profile", "prod", "--nights", str(nights), "--results", str(tmp_path / "r")])
-    assert code == 2 and "MOF_AGENTS_MODEL" in capsys.readouterr().err
+    assert code == 2 and missing in capsys.readouterr().err
+    assert not (tmp_path / "r").exists()

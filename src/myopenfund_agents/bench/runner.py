@@ -131,7 +131,7 @@ def pin_error(engine: Engine, profile: str) -> str | None:
     if profile not in PINNED_PROFILES:
         return None
     if not engine.model or engine.model == DEFAULT_MODEL:
-        return f"profile {profile}: set MOF_AGENTS_MODEL to a full model id (the account default can change)"
+        return f"profile {profile}: set MOF_AGENTS_MODEL, preferably to a full model id (defaults and aliases move)"
     if engine.name == ClaudeCodeEngine.name and effort_of(engine) is None:
         return f"profile {profile}: set {EFFORT_VAR} (the CLI default effort depends on the model and version)"
     return None

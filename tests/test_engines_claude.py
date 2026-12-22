@@ -1059,11 +1059,12 @@ def test_refusal_fails_fast_and_says_so():
     assert "general_harms" in str(info.value) and "not valid JSON" not in str(info.value)
 
 
-def test_refusal_category_is_quoted_only_when_it_is_a_plain_name():
-    raw = envelope(result="", stop_reason="refusal", stop_details={"category": "x <script> " + "y" * 80})
+@pytest.mark.parametrize("category", ["x <script>", "y" * 41, "caté_gorie", 7, ""])
+def test_refusal_category_is_quoted_only_when_it_is_a_plain_name(category):
+    raw = envelope(result="", stop_reason="refusal", stop_details={"category": category})
     with pytest.raises(EngineError, match="refused") as info:
         engine(FakeRunner((0, raw))).explain(PROMPT, IDS)
-    assert "script" not in str(info.value)
+    assert "category" not in str(info.value)
 
 
 def test_refusal_wins_over_is_error():
