@@ -164,9 +164,9 @@ never hidden. Long overdue cadence series are counted and their sources named, n
 distinct per source, stable across nights, and routed to the source's repo. A model diagnosis is
   checked the same way: one hiding a detail is dropped as `withheld`, not counted as explained.
 - **No live inline GitHub markup.** An invisible word joiner (U+2060) is inserted where an `@` mention, an issue
-  reference, an autolink (`://`, `www.`), a markdown link or image, a link definition or an HTML entity would start;
-  `<` becomes `‹` and a backtick `ˋ`. Checked through GitHub's own renderer: none of them renders as a link, a
-  mention, an image or inline code. Not neutralised: block-level markdown (a line indented by four spaces, a
+  reference, an autolink (`://`, `www.`, an e-mail address), a markdown link or image, a link definition or an HTML entity would start;
+  `<` becomes `‹` and a backtick `ˋ`. Checked through GitHub's own renderer (the e-mail and `_www.` forms
+  with cmark-gfm, its parser): none of them renders as a link, a mention, an image or inline code. Not neutralised: block-level markdown (a line indented by four spaces, a
   heading `#`, a quote `>`, a table) and strikethrough, which only change how text looks.
 - **Within the limits**: titles at most 120 characters and diagnoses at most 2000, after neutralising.
 - **Only trusted issues are commented.** `triage()` and `plan_actions()` take a required `trust`: an `IssueTrust`
