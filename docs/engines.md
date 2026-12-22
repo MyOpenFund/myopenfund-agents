@@ -88,8 +88,9 @@ too. The child always gets `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, `DISA
 Every threshold is a setting, overridden by `MOF_AGENTS_A1_<NAME>` (for example
 `MOF_AGENTS_A1_VOLUME_DROP_RATIO=0.3`). An out-of-range value stops the run with an error naming the
 variable: decimal settings must be finite and above 0 (`TEMPERATURE` may be 0), whole-number settings
-must be 0 or more (`VOLUME_WINDOW_NIGHTS`, `SUMMARY_CHAR_BUDGET` and `ERROR_SAMPLE_MAX_CHARS` at least 1).
-`EXPLAIN_GREEN_NIGHTS` takes `true`/`false` (also `1`/`0`, `yes`/`no`, `on`/`off`).
+must be 0 or more (`VOLUME_WINDOW_NIGHTS`, `SUMMARY_CHAR_BUDGET` and `ERROR_SAMPLE_MAX_CHARS` at least 1;
+`MAX_SCHEMA_RETRIES` at most 10, so one night never makes more than 11 model calls).
+`EXPLAIN_GREEN_NIGHTS` and `DROP_UNSEEN_MARKUP` take `true`/`false` (also `1`/`0`, `yes`/`no`, `on`/`off`).
 There is no "no timeout" value for `ENGINE_TIMEOUT_S`: set a large number instead.
 Combinations that would silently turn a detection off are refused too, with an error naming both settings:
 `VOLUME_WINDOW_NIGHTS` below `MIN_HISTORY_NIGHTS`, `VOLUME_DROP_RATIO` above 1, and `CADENCE_GRACE_DAYS`
@@ -117,6 +118,7 @@ at or above a non-zero `CADENCE_NEW_MAX_DAYS`.
 | `OBSERVATIONS_MAX` | 3 | most observations accepted in one answer |
 | `OBSERVATION_MAX_CHARS` | 300 | longest accepted observation (at least 1) |
 | `FEEDBACK_ERRORS_MAX` | 5 | schema errors named to `claude-code` when it is asked to answer again (at least 1) |
+| `DROP_UNSEEN_MARKUP` | true | `true` or `false`: drop an explanation whose diagnosis has a link, an `@` mention or an issue reference (`#12`, `GH-12`) that the model was not shown; the finding then goes out with the detector's words |
 | `ENGINE_ERROR_MAX_CHARS` | 500 | longest engine error text kept on a triage, withheld marker included; the text is scanned before and after the cut (at least 1) |
 | `ENGINE_TIMEOUT_S` | 600.0 | seconds allowed for one model request (`pydantic-ai`: each request, SDK retries included) or one `claude -p` call (`claude-code`) |
 
@@ -133,6 +135,29 @@ A run over several sources stamps its one outcome on each of them. When a **degr
 sample), only those sources are flagged `failed_run`, tonight and in the history; the others are named on
 one line. A crashed run, or a degraded run no row explains, flags every source: an unexplained failure is
 never hidden. Long overdue cadence series are counted and their sources named, not flagged.
+
+## What a triage hands to a poster
+
+`triage()` returns `findings` and `actions` that are safe to publish as they are, on a public issue:
+
+- **No infrastructure detail.** Every title, diagnosis line and evidence line that the sanitiser flags (built-in
+  checks and the deny-list) is replaced by `withheld (<reasons>)`; when the texts are clean alone but not joined (a
+  secret split over two lines), every text of the finding becomes the marker. Control and format characters
+  (zero-width, bidi overrides) are removed first, so they cannot hide an address from the sanitiser.
+- **The engine sees the same withheld texts**: the night summary line by line and the findings' evidence. A
+  password or a private address never reaches a hosted model.
+- **No live GitHub markup.** An invisible word joiner (U+2060) is inserted where an `@` mention, an issue reference,
+  an autolink (`://`, `www.`), a markdown link or image, a link definition or an HTML entity would start; `<`
+  becomes `‹` and a backtick `ˋ`. Checked through GitHub's own renderer: none of them renders as a link, a mention,
+  an image or code. A strikethrough may still render.
+- **Within the limits**: titles at most 120 characters and diagnoses at most 2000, after neutralising.
+- **Only trusted issues are commented.** `triage()` and `plan_actions()` take a required `trust`: an `IssueTrust`
+  (the bot logins, compared without case, and a label an issue must carry) or `None` (comment on no open issue, so
+  every finding opens a new one). The bench passes `TRUST_ANY`: its inputs carry no issue author.
+
+Not covered, so a poster must handle them: the keys `source_code`, `fingerprint` and `repo` are left raw (they
+must agree with open issues) and belong in code spans; `Triage.detected`, `summary`, `result` and the checked
+`observations` are raw.
 
 ## Bench commands
 
@@ -239,7 +264,7 @@ A threshold file with an unknown or missing key is refused.
 The JSON report records how it was produced (`repeat`, every A1 setting, the threshold profile values) and, for each
 night and attempt: the detector's findings (title, evidence, other flags) and actions, the engine error, each kept
 explanation (diagnosis, likely cause, severity, quotes: kept so diagnoses can be graded later), why the other
-explanations were dropped (`false quote`, `no quote`, `empty`, `withheld`), a sanitised copy of each dropped one with
+explanations were dropped (`false quote`, `no quote`, `empty`, `withheld`, `markup`), a sanitised copy of each dropped one with
 its reason (`dropped_explanations`), the observations, quote and number counts, seconds, schema retries and tokens.
 The model's raw answer is never written, and a dropped explanation never reaches an issue. A finding title, an evidence line, a diagnosis, a quote, an observation or an engine error that carries an
 infrastructure detail is kept as `withheld (<reasons>)` (an explanation already caught during the triage

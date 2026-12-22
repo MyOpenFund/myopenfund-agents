@@ -1,5 +1,8 @@
 """One night, end to end: the code detects and plans, the model only words what the code decided.
 
+`Triage.findings` and `Triage.actions` are publishable (see `core.publish`): no infrastructure detail, no live
+GitHub markup. The engine sees only withheld texts too. `Triage.detected`, `summary` and `result` are raw.
+
 An alert never waits for the model: the actions are planned from the detected findings before the engine is
 called, and any failure of the model leaves them as they are (spec sections 2 and 4).
 """
@@ -13,6 +16,7 @@ from myopenfund_agents.core.explanations import WITHHELD, Checked, apply, check,
 from myopenfund_agents.core.findings import Finding, Findings
 from myopenfund_agents.core.inputs import NightInputs
 from myopenfund_agents.core.prompt import explain_prompt
+from myopenfund_agents.core.publish import publishable, withhold_finding, withhold_lines
 from myopenfund_agents.core.summary import NightSummary, build_summary
 from myopenfund_agents.engines.base import Engine, EngineResult
 from myopenfund_agents.sanitise import DenyList, error_text, violations
@@ -99,6 +103,13 @@ def _reworded(base: list[Action], explained: list[Action]) -> list[Action]:
     return out
 
 
+def _publishable(t: Triage, deny: DenyList) -> Triage:
+    """The triage with every text a poster reads made publishable; keys (fingerprint, repo, source) stay raw."""
+    findings = [publishable(f, deny) for f in t.findings]
+    actions = [replace(a, finding=publishable(a.finding, deny)) for a in t.actions]
+    return replace(t, findings=findings, actions=actions)
+
+
 def triage(
     inputs: NightInputs,
     engine: Engine | None,
@@ -112,23 +123,27 @@ def triage(
     """`trust`: whose open issues may be commented (see `plan_actions`); required."""
     summary = build_summary(inputs, settings)
     detected = detect(summary, settings)
-    detected_findings = [d.finding for d in detected]
-    base = _plan(detected_findings, inputs, repo_of, default_repo, settings, summary, trust)
-    plain = Triage(detected, detected_findings, base, summary=summary)
+    # What the engine sees and the plans are built from: every text with an infra detail withheld.
+    safe = [replace(d, finding=withhold_finding(d.finding, deny)) for d in detected]
+    safe_text = withhold_lines(summary.text, deny)
+    safe_findings = [d.finding for d in safe]
+    base = _plan(safe_findings, inputs, repo_of, default_repo, settings, summary, trust)
+    plain = Triage(detected, safe_findings, base, summary=summary)
     if engine is None or not (detected or settings.explain_green_nights):
-        return plain
+        return _publishable(plain, deny)
     result: EngineResult | None = None
+    ids = frozenset(d.finding_id for d in safe)
     try:
-        result = engine.explain(explain_prompt(summary.text, detected), frozenset(d.finding_id for d in detected))
+        result = engine.explain(explain_prompt(safe_text, safe), ids)
         if result.explanations is None:
             raise ValueError("the engine returned no explanations")
-        error = id_error(result.explanations, frozenset(d.finding_id for d in detected), settings)
+        error = id_error(result.explanations, ids, settings)
         if error is not None:
             raise ValueError(error)
-        checked = _published(check(result.explanations, detected, summary.text, settings, deny), detected, deny)
-        findings = [apply(d, checked.kept.get(d.finding_id)) for d in detected]
+        checked = _published(check(result.explanations, safe, safe_text, settings, deny), safe, deny)
+        findings = [apply(d, checked.kept.get(d.finding_id)) for d in safe]
         actions = _reworded(base, _plan(findings, inputs, repo_of, default_repo, settings, summary, trust))
     except Exception as exc:  # noqa: BLE001 - whatever the model side does, the alert goes out
         text = error_text(exc, deny, settings.engine_error_max_chars)
-        return Triage(detected, detected_findings, base, None, text, result, summary)
-    return Triage(detected, findings, actions, checked, None, result, summary)
+        return _publishable(Triage(detected, safe_findings, base, None, text, result, summary), deny)
+    return _publishable(Triage(detected, findings, actions, checked, None, result, summary), deny)

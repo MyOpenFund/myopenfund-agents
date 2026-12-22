@@ -8,6 +8,7 @@ from myopenfund_agents.core.explanations import Explanation, Explanations, Quote
 from myopenfund_agents.core.findings import Category, Findings, Severity
 from myopenfund_agents.core.inputs import OpenIssue
 from myopenfund_agents.core.prompt import explain_prompt
+from myopenfund_agents.core.publish import publishable
 from myopenfund_agents.core.summary import build_summary
 from myopenfund_agents.core.triage import triage
 from myopenfund_agents.engines.base import EngineError
@@ -349,8 +350,9 @@ def test_a_check_with_the_real_deny_list():
     quote = d.finding.evidence[0]
     assert "internal.example" in quote
     t = _run(inp, _engine(Explanations(explanations=[_exp(d, quote=quote)], observations=[])), deny=deny)
-    assert t.checked.dropped == {d.finding_id: "withheld"}
-    ex = Explanations(explanations=[_exp(d, text="gpu.internal.example is down")], observations=[])
+    assert t.checked.dropped == {d.finding_id: "false quote"}  # the engine was shown that line withheld
+    gpu = _exp(d, text="gpu.internal.example is down", quote="fetch_errors=3")
+    ex = Explanations(explanations=[gpu], observations=[])
     t = _run(inp, _engine(ex), deny=deny)
     assert t.checked.dropped == {d.finding_id: "withheld"}
 
@@ -426,7 +428,8 @@ def test_a_secret_in_the_applied_diagnosis_is_withheld_even_when_the_evidence_ha
     assert any("hunter2222" in line for line in d.finding.evidence)
     ex = Explanations(explanations=[_exp(d, text="The log shows a token:", quote="fetch_errors")], observations=[])
     t = _run(inp, _engine(ex))
-    assert t.checked.dropped == {d.finding_id: "withheld"} and t.findings == [d.finding]
+    assert t.checked.dropped == {d.finding_id: "withheld"} and t.findings == [publishable(d.finding, DENY)]
+    assert all("hunter2222" not in line for line in t.findings[0].evidence)
 
 
 def test_the_copy_of_a_dropped_explanation_never_reaches_an_action():
@@ -448,3 +451,76 @@ def test_a_hit_only_in_the_joined_body_is_withheld():
     deny = DenyList(hosts=["source_site_down\nthe site"])  # spans the title and the diagnosis
     t = _run(inp, _engine(_all(inp)), deny=deny)
     assert t.checked.dropped == {"f1": "withheld"} and t.actions == _run(inp, None).actions
+
+
+# --- poster prerequisites: what triage() returns is publishable --------------------------------------------------
+
+SECRET_SAMPLE = "GET http://10.1.2.3/a?X-Amz-Signature=abcdef123456 token=ghp_" + "a" * 30 + " ping @octocat"
+
+
+def _leaky():
+    return night([src_run("aa", fetch_errors=3, error_samples=[SECRET_SAMPLE]), src_run("ok1")])
+
+
+def _texts(t):
+    for f in [*t.findings, *(a.finding for a in t.actions)]:
+        yield f.title
+        yield f.diagnosis
+        yield from f.evidence
+
+
+def _clean(t):
+    return all(violations(x, DENY) == [] and "@octocat" not in x for x in _texts(t))
+
+
+@pytest.mark.parametrize("make", [lambda: None, lambda: _engine(EngineError("boom"))], ids=["no-engine", "failing"])
+def test_triage_never_returns_an_infra_detail_or_live_markup(make):
+    inp = _leaky()
+    raw = [line for d in _detected(inp) for line in d.finding.evidence]
+    assert any(violations(x, DENY) for x in raw)  # the detector's own evidence does carry it
+    t = _run(inp, make())
+    assert t.actions and _clean(t)
+
+
+def test_triage_explained_run_is_publishable_and_the_prompt_is_clean():
+    inp = _leaky()
+    detected = _detected(inp)
+    explanations = Explanations(
+        explanations=[_exp(d, text="Fetch errors on aa.", quote="fetch_errors=3") for d in detected], observations=[]
+    )
+    eng = _engine(explanations)
+    t = _run(inp, eng)
+    assert t.checked is not None and t.checked.kept  # the explanation was used
+    assert _clean(t)
+    assert violations(eng.prompts[0], DENY) == [] and "withheld" in eng.prompts[0]
+    assert t.detected == detected  # the detector's raw view stays, for the bench
+
+
+def test_a_clean_night_is_unchanged_by_publishing():
+    inp = _inputs()
+    plain = _run(inp, None)
+    assert [a.finding for a in plain.actions] == [d.finding for d in _detected(inp)][: len(plain.actions)]
+
+
+def test_unseen_markup_in_a_diagnosis_drops_the_explanation():
+    inp = _inputs()
+    bad = Explanations(
+        explanations=[_exp(d, text="Ask @octocat, see https://evil.example/fix.") for d in _detected(inp)],
+        observations=[],
+    )
+    t = _run(inp, _engine(bad))
+    assert t.checked is not None and set(t.checked.dropped.values()) == {"markup"}
+    assert all("octocat" not in a.finding.diagnosis for a in t.actions)
+
+
+def test_unseen_markup_rule_is_a_setting():
+    inp = _inputs()
+    bad = Explanations(explanations=[_exp(d, text="Ask @octocat.") for d in _detected(inp)], observations=[])
+    t = _run(inp, _engine(bad), settings=A1Settings(drop_unseen_markup=False))
+    assert t.checked is not None and not t.checked.dropped
+    assert all("@octocat" not in a.finding.diagnosis and "octocat" in a.finding.diagnosis for a in t.actions)
+
+
+def test_triage_requires_a_trust_choice():
+    with pytest.raises(TypeError):
+        triage(_inputs(), None, S, {}, "orch", DENY)  # type: ignore[call-arg]

@@ -51,6 +51,8 @@ class A1Settings:
     observation_max_chars: int = 300  # longest accepted observation
     feedback_errors_max: int = 5  # validation errors named to the model when it is asked to answer again
     engine_error_max_chars: int = 500  # longest engine error text kept on a triage (after sanitising)
+    # drop an explanation whose diagnosis has a link, mention or issue reference the model was not shown
+    drop_unseen_markup: bool = True
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "A1Settings":

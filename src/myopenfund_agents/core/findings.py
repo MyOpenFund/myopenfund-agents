@@ -5,6 +5,7 @@ from enum import StrEnum
 from pydantic import BaseModel, ConfigDict, Field
 
 TITLE_MAX_LENGTH = 120
+DIAGNOSIS_MAX_LENGTH = 2000
 EVIDENCE_MAX_ITEMS = 5
 
 
@@ -31,7 +32,7 @@ class Finding(BaseModel):
     category: Category
     severity: Severity
     title: str = Field(max_length=TITLE_MAX_LENGTH)
-    diagnosis: str = Field(max_length=2000)
+    diagnosis: str = Field(max_length=DIAGNOSIS_MAX_LENGTH)
     evidence: list[str] = Field(max_length=EVIDENCE_MAX_ITEMS)
 
 
