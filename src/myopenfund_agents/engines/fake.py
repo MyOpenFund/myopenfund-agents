@@ -8,6 +8,7 @@ from myopenfund_agents.engines.base import EngineResult
 
 class FakeEngine:
     name = "fake"
+    effort = None
 
     def __init__(self, explanations: Explanations | BaseException | None, model: str = "scripted") -> None:
         self.explanations = explanations  # an exception instance is raised by `explain`

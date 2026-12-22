@@ -464,3 +464,8 @@ def test_dropped_copy_withholds_each_text_with_an_infra_detail():
     clean = Explanations(explanations=[_exp(quotes=quotes)], observations=[])
     assert check(clean, [_detected()], SUMMARY, S, deny).dropped_copies["f1"].diagnosis == "The site timed out."
     assert e.explanations[0].diagnosis.startswith("It is")  # the model's answer itself is untouched
+
+
+def test_instructions_give_a_way_to_report_a_broken_summary():
+    rule = explain_instructions(S).split("\n6. ")[1].split("\n\n")[0]
+    assert "broken" in rule and "observation" in rule

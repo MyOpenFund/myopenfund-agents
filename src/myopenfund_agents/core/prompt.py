@@ -21,7 +21,8 @@ Rules:
    cause.
 5. severity may be raised, never lowered: repeat the finding's severity when you have no reason to raise it.
 6. observations: at most {observations_max}, each at most {observation_max_chars} characters: anything else suspicious
-   in the summary. They are never issues.
+   in the summary, including a summary that looks broken (cut, garbled or contradicting itself): say what looks
+   wrong in one observation. They are never issues.
 
 Categories: source_site_down, parse_error, unreadable_pdf, volume_drop, cadence_overdue, general_outage, unknown.
 Severities: info, warn, error."""
