@@ -5,6 +5,7 @@ import pytest
 from myopenfund_agents.core.findings import TITLE_MAX_LENGTH, Category, Finding, Severity
 from myopenfund_agents.core.publish import (
     DIAGNOSIS_MAX,
+    infra_reasons,
     neutralise,
     publishable,
     strip_invisible,
@@ -147,7 +148,7 @@ def test_publishable_neutralises_every_text_but_not_the_keys():
     ("diagnosis", "unseen"),
     [
         ("Ask @octocat to fix it.", True),
-        ("Same as #42.", True),
+        ("Same as #42.", False),  # ordinary prose; neutralised anyway
         ("Read https://evil.example/fix first.", True),
         ("Visit www.evil.example now.", True),
         ("The site https://bank.example/a timed out.", False),  # in the shown evidence
@@ -158,3 +159,48 @@ def test_publishable_neutralises_every_text_but_not_the_keys():
 def test_unseen_markup(diagnosis, unseen):
     shown = ["sample: GET https://bank.example/a timeout", "aa: fetch_errors=3"]
     assert unseen_markup(diagnosis, shown) is unseen
+
+
+# --- fix wave after the final review ---------------------------------------------------------------------------
+
+NAS = DenyList(hosts=["nas.internal"], path_roots=["/srv/data"])
+
+
+@pytest.mark.parametrize("mark", ["\ufe0f", "\u034f", "\u180b", "\U000e0100", "\u3164", "\u2800", "\u200b", "\ufeff"])
+def test_no_invisible_mark_hides_an_infra_detail(mark):
+    for text in (f"GET http://10.0.{mark}0.1/x", f"host nas.{mark}internal down"):
+        out = publishable(_f(evidence=[text], diagnosis=text, title=text[:100]), NAS)
+        assert all(x.startswith("withheld") for x in [out.title, out.diagnosis, *out.evidence])
+        assert infra_reasons(text, NAS)
+
+
+def test_the_cut_never_creates_an_infra_detail():
+    for tail in ("/srv/database", "10.0.0.1234"):
+        diagnosis = "@x " * 663 + tail  # the joiners push the tail across the limit
+        f = _f(diagnosis=diagnosis[:DIAGNOSIS_MAX])
+        assert infra_reasons(f.diagnosis, NAS) == []
+        out = publishable(f, NAS)
+        assert violations(out.diagnosis, NAS) == [] and infra_reasons(out.diagnosis, NAS) == []
+
+
+def test_neutralising_never_creates_an_infra_detail():
+    deny = DenyList(path_roots=["/srv/www"])
+    f = _f(evidence=["read /srv/www.old/a failed"])
+    assert violations(f.evidence[0], deny) == []
+    out = publishable(f, deny)
+    assert out.evidence == f.evidence and violations(out.evidence[0], deny) == []
+    assert "www" + WJ in neutralise("go www.evil.example") and "www" + WJ in neutralise("(www.evil.example)")
+
+
+@pytest.mark.parametrize(
+    "diagnosis",
+    [
+        "Fetch error #1 was a 503.",
+        "#3 of 5 retries failed.",
+        "The page http://www.bank.example/docs moved.",  # shown as https://bank.example/docs
+        "The site HTTPS://Bank.Example/docs moved.",
+    ],
+)
+def test_ordinary_diagnoses_are_not_markup(diagnosis):
+    shown = ["sample: GET https://bank.example/docs 404"]
+    assert unseen_markup(diagnosis, shown) is False

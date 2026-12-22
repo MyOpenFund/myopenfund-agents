@@ -524,3 +524,34 @@ def test_unseen_markup_rule_is_a_setting():
 def test_triage_requires_a_trust_choice():
     with pytest.raises(TypeError):
         triage(_inputs(), None, S, {}, "orch", DENY)  # type: ignore[call-arg]
+
+
+def test_markup_in_a_clean_evidence_line_is_neutralised_on_every_path():
+    sample = "ping @octocat see #12 https://evil.example/x [a](b)"
+    one = night([src_run("aa", fetch_errors=3, error_samples=[sample]), src_run("ok1")])
+    outage = night([src_run(c, fetch_errors=3, error_samples=[sample]) for c in ("aa", "bb", "cc", "dd", "ee", "ff")])
+    assert any(sample in line for d in _detected(one) for line in d.finding.evidence)  # a clean line, kept
+    for inp in (one, outage):
+        for eng in (None, _engine(EngineError("boom"))):
+            t = _run(inp, eng)
+            for x in _texts(t):
+                assert "@octocat" not in x and "#12" not in x and "://" not in x and "](" not in x
+    assert any("octocat" in x for x in _texts(_run(one, None)))  # neutralised, not withheld
+
+
+def test_a_source_code_with_an_infra_detail_never_reaches_the_engine_or_a_key():
+    deny = DenyList(hosts=["nas.internal"])
+    inp = night([src_run("nas.internal", fetch_errors=3), src_run("ok1")])
+    eng = _engine(EngineError("boom"))
+    t = _run(inp, eng, deny=deny)
+    assert violations(eng.prompts[0], deny) == []
+    assert all("nas.internal" not in (a.fingerprint + a.repo + a.finding.source_code) for a in t.actions)
+    assert t.detected[0].finding.source_code == "nas.internal"  # the raw view stays, for the bench
+
+
+def test_a_diagnosis_hiding_an_address_is_not_counted_as_explained():
+    inp = _inputs(("aa",))
+    ex = Explanations(explanations=[_exp(d, text="It fetched 10.0.\u200b0.1 and failed.") for d in _detected(inp)],
+                      observations=[])  # fmt: skip
+    t = _run(inp, _engine(ex))
+    assert t.checked is not None and set(t.checked.dropped.values()) == {"withheld"} and t.degraded

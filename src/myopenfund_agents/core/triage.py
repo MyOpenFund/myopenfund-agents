@@ -16,10 +16,10 @@ from myopenfund_agents.core.explanations import WITHHELD, Checked, apply, check,
 from myopenfund_agents.core.findings import Finding, Findings
 from myopenfund_agents.core.inputs import NightInputs
 from myopenfund_agents.core.prompt import explain_prompt
-from myopenfund_agents.core.publish import publishable, withhold_finding, withhold_lines
+from myopenfund_agents.core.publish import infra_reasons, publishable, withhold_finding, withhold_lines
 from myopenfund_agents.core.summary import NightSummary, build_summary
 from myopenfund_agents.engines.base import Engine, EngineResult
-from myopenfund_agents.sanitise import DenyList, error_text, violations
+from myopenfund_agents.sanitise import DenyList, error_text
 from myopenfund_agents.settings import A1Settings
 
 
@@ -68,7 +68,7 @@ def _plan(
 def _violations(f: Finding, deny: DenyList) -> set[str]:
     """What the sanitiser finds in the texts a poster publishes: each one, and the whole body as joined."""
     texts = [f.title, f.diagnosis, *f.evidence, "\n".join([f.title, f.diagnosis, *f.evidence])]
-    return {r for t in texts for r in violations(t, deny)}
+    return {r for t in texts for r in infra_reasons(t, deny)}
 
 
 def _published(checked: Checked, detected: list[Detected], deny: DenyList) -> Checked:
@@ -82,7 +82,7 @@ def _published(checked: Checked, detected: list[Detected], deny: DenyList) -> Ch
         if e is None:
             continue
         applied = apply(d, e)
-        found = set(violations(applied.diagnosis, deny)) | (_violations(applied, deny) - _violations(d.finding, deny))
+        found = set(infra_reasons(applied.diagnosis, deny)) | (_violations(applied, deny) - _violations(d.finding, deny))
         if found:
             del kept[d.finding_id]
             dropped[d.finding_id] = WITHHELD
@@ -101,6 +101,16 @@ def _reworded(base: list[Action], explained: list[Action]) -> list[Action]:
             raise ValueError("explained plan differs from the detected plan")
         out.append(Action(b.kind, b.fingerprint, b.repo, e.finding, b.issue_number))
     return out
+
+
+WITHHELD_SOURCE = "withheld"
+
+
+def _safe(f: Finding, deny: DenyList) -> Finding:
+    """The finding with its texts withheld; a source code that itself carries an infra detail becomes `withheld`,
+    so it reaches neither the engine nor a key (fingerprint, repo lookup) of the plans."""
+    w = withhold_finding(f, deny)
+    return w.model_copy(update={"source_code": WITHHELD_SOURCE}) if infra_reasons(w.source_code, deny) else w
 
 
 def _publishable(t: Triage, deny: DenyList) -> Triage:
@@ -124,7 +134,7 @@ def triage(
     summary = build_summary(inputs, settings)
     detected = detect(summary, settings)
     # What the engine sees and the plans are built from: every text with an infra detail withheld.
-    safe = [replace(d, finding=withhold_finding(d.finding, deny)) for d in detected]
+    safe = [replace(d, finding=_safe(d.finding, deny)) for d in detected]
     safe_text = withhold_lines(summary.text, deny)
     safe_findings = [d.finding for d in safe]
     base = _plan(safe_findings, inputs, repo_of, default_repo, settings, summary, trust)

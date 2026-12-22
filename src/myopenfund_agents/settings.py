@@ -54,6 +54,11 @@ class A1Settings:
     # drop an explanation whose diagnosis has a link, mention or issue reference the model was not shown
     drop_unseen_markup: bool = True
 
+    def __post_init__(self) -> None:
+        for name, ceiling in _INT_MAX.items():  # also when built in code, not only from the environment
+            if getattr(self, name) > ceiling:
+                raise ValueError(f"{name} must be <= {ceiling}, got {getattr(self, name)!r}")
+
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "A1Settings":
         env = os.environ if env is None else env

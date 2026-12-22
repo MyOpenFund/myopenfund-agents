@@ -10,7 +10,7 @@ from myopenfund_agents.core.actions import SEVERITY_RANK
 from myopenfund_agents.core.detector import Detected
 from myopenfund_agents.core.findings import DIAGNOSIS_MAX_LENGTH, Category, Finding, Severity
 from myopenfund_agents.core.prompt import shown_evidence, shown_summary
-from myopenfund_agents.core.publish import unseen_markup
+from myopenfund_agents.core.publish import infra_reasons, unseen_markup
 from myopenfund_agents.sanitise import DenyList, violations, withheld
 from myopenfund_agents.settings import A1Settings
 
@@ -149,7 +149,7 @@ def check(e: Explanations, detected: list[Detected], summary_text: str, settings
             dropped[x.finding_id] = NO_QUOTE
         elif good < len(x.quotes):
             dropped[x.finding_id] = FALSE_QUOTE
-        elif any(violations(t, deny) for t in [x.diagnosis, *(q.text for q in x.quotes)]):
+        elif any(infra_reasons(t, deny) for t in [x.diagnosis, *(q.text for q in x.quotes)]):
             dropped[x.finding_id] = WITHHELD
         elif settings.drop_unseen_markup and unseen_markup(x.diagnosis, texts):
             dropped[x.finding_id] = MARKUP

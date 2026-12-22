@@ -227,3 +227,13 @@ def test_trust_any_is_the_bench_rule():
 def test_trust_is_a_required_choice():
     with pytest.raises(TypeError):
         plan_actions(Findings(findings=[]), [], {}, "d", S)  # type: ignore[call-arg]
+
+
+def test_issue_trust_edges():
+    with pytest.raises(TypeError):
+        IssueTrust(authors="mybot", label="a1")  # type: ignore[arg-type]  # a string would accept "m"
+    trust = IssueTrust(authors=frozenset({"mybot[bot]"}), label="a1")
+    issue = OpenIssue(fingerprint="f", number=1, repo="d", author="MyBot[bot]", labels=["A1"])
+    assert trust.accepts(issue)  # logins and labels compare without case on GitHub
+    assert not trust.accepts(issue.model_copy(update={"author": "mybot"}))  # the exact login the API returns
+    assert not IssueTrust(authors=frozenset({"m"}), label="a1").accepts(issue)

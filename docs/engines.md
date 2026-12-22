@@ -69,7 +69,8 @@ directories). Point `MOF_AGENTS_CLAUDE_WORKDIR` only at a directory you alone ca
 the setting must be an absolute path (`~` is expanded), and the engine refuses to run when the base is not owned by
 you, is writable by group or others, or contains a `CLAUDE.md`, `CLAUDE.local.md` or `.claude` entry. With the
 default base the same holds for its app directory (`<cache>/myopenfund-agents`); both are created 0700, and a
-relative `HOME` is refused. Known limit: the directories above are not checked, and the CLI also reads `CLAUDE.md` from them, so the base must
+relative `HOME` is refused. Upgrading: an app directory an older version created with group write (Linux with
+umask 002) is now refused; `chmod 700` it once. Known limit: the directories above are not checked, and the CLI also reads `CLAUDE.md` from them, so the base must
 not sit under a directory other users can write (such as `/tmp`).
 The CLI sees only an allow-list of variables: `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CONFIG_DIR`, proxy
 and CA settings (`HTTP(S)_PROXY`, `NO_PROXY`, `ALL_PROXY` in either case, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`,
@@ -118,7 +119,7 @@ at or above a non-zero `CADENCE_NEW_MAX_DAYS`.
 | `OBSERVATIONS_MAX` | 3 | most observations accepted in one answer |
 | `OBSERVATION_MAX_CHARS` | 300 | longest accepted observation (at least 1) |
 | `FEEDBACK_ERRORS_MAX` | 5 | schema errors named to `claude-code` when it is asked to answer again (at least 1) |
-| `DROP_UNSEEN_MARKUP` | true | `true` or `false`: drop an explanation whose diagnosis has a link, an `@` mention or an issue reference (`#12`, `GH-12`) that the model was not shown; the finding then goes out with the detector's words |
+| `DROP_UNSEEN_MARKUP` | true | `true` or `false`: drop an explanation whose diagnosis has a link or an `@` mention that the model was not shown (links compared without case, scheme or `www.`); the finding then goes out with the detector's words. Issue references such as `#1` are ordinary prose here and are neutralised anyway |
 | `ENGINE_ERROR_MAX_CHARS` | 500 | longest engine error text kept on a triage, withheld marker included; the text is scanned before and after the cut (at least 1) |
 | `ENGINE_TIMEOUT_S` | 600.0 | seconds allowed for one model request (`pydantic-ai`: each request, SDK retries included) or one `claude -p` call (`claude-code`) |
 
@@ -142,22 +143,28 @@ never hidden. Long overdue cadence series are counted and their sources named, n
 
 - **No infrastructure detail.** Every title, diagnosis line and evidence line that the sanitiser flags (built-in
   checks and the deny-list) is replaced by `withheld (<reasons>)`; when the texts are clean alone but not joined (a
-  secret split over two lines), every text of the finding becomes the marker. Control and format characters
-  (zero-width, bidi overrides) are removed first, so they cannot hide an address from the sanitiser.
-- **The engine sees the same withheld texts**: the night summary line by line and the findings' evidence. A
-  password or a private address never reaches a hosted model.
-- **No live GitHub markup.** An invisible word joiner (U+2060) is inserted where an `@` mention, an issue reference,
-  an autolink (`://`, `www.`), a markdown link or image, a link definition or an HTML entity would start; `<`
-  becomes `‹` and a backtick `ˋ`. Checked through GitHub's own renderer: none of them renders as a link, a mention,
-  an image or code. A strikethrough may still render.
+  secret split over two lines), every text of the finding becomes the marker. Control, format and blank characters
+  (zero-width, bidi overrides, variation selectors, fillers, the braille blank) are removed first, and each text is
+  also scanned with combining marks removed, so none of them can hide an address. Each text is scanned once more
+  after neutralising and cutting, since a cut can make a detail (`/srv/database` cut to `/srv/data`).
+- **The engine sees the same withheld texts**: the night summary line by line and the findings' evidence. A source
+  code that itself carries a detail becomes `withheld`, in the prompt and in the plans' keys. A model diagnosis is
+  checked the same way: one hiding a detail is dropped as `withheld`, not counted as explained.
+- **No live inline GitHub markup.** An invisible word joiner (U+2060) is inserted where an `@` mention, an issue
+  reference, an autolink (`://`, `www.`), a markdown link or image, a link definition or an HTML entity would start;
+  `<` becomes `‹` and a backtick `ˋ`. Checked through GitHub's own renderer: none of them renders as a link, a
+  mention, an image or inline code. Not neutralised: block-level markdown (a line indented by four spaces, a
+  heading `#`, a quote `>`, a table) and strikethrough, which only change how text looks.
 - **Within the limits**: titles at most 120 characters and diagnoses at most 2000, after neutralising.
 - **Only trusted issues are commented.** `triage()` and `plan_actions()` take a required `trust`: an `IssueTrust`
-  (the bot logins, compared without case, and a label an issue must carry) or `None` (comment on no open issue, so
-  every finding opens a new one). The bench passes `TRUST_ANY`: its inputs carry no issue author.
+  (the bot logins, exactly as the API returns them, for example `my-app[bot]`, compared without case, and a label
+  an issue must carry, also without case) or `None` (comment on no open issue, so every finding opens a new one).
+  The bench passes `TRUST_ANY`: its inputs carry no issue author.
 
-Not covered, so a poster must handle them: the keys `source_code`, `fingerprint` and `repo` are left raw (they
-must agree with open issues) and belong in code spans; `Triage.detected`, `summary`, `result` and the checked
-`observations` are raw.
+Not covered, so a poster must handle them: the keys `source_code`, `fingerprint` and `repo` are left raw unless they
+carry a detail (they must agree with open issues) and belong in code spans; evidence is best shown in a fenced
+block; `Triage.detected`, `summary`, `result`, `engine_error` (sanitised only) and the checked `kept`,
+`dropped_copies` and `observations` (sanitised only) are not neutralised.
 
 ## Bench commands
 

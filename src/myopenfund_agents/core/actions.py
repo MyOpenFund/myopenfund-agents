@@ -25,19 +25,32 @@ class IssueTrust:
     and carrying `label`. Anyone can open an issue with A1's fingerprint in a public repo; without this check a
     stranger's issue would receive the alerts."""
 
-    authors: frozenset[str]
-    label: str
-    any_issue: bool = False  # TRUST_ANY only
+    authors: frozenset[str]  # the exact logins the API returns, e.g. "my-app[bot]" for a GitHub App
+    label: str  # compared without case, as GitHub does
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.authors, frozenset) or not all(isinstance(a, str) and a for a in self.authors):
+            raise TypeError("IssueTrust.authors must be a frozenset of logins")  # a bare string would accept "m"
+        if not self.label:
+            raise ValueError("IssueTrust.label must not be empty")
 
     def accepts(self, issue: OpenIssue) -> bool:
-        if self.any_issue:
-            return True
         logins = {a.casefold() for a in self.authors}
-        return issue.author is not None and issue.author.casefold() in logins and self.label in issue.labels
+        labels = {x.casefold() for x in issue.labels}
+        return issue.author is not None and issue.author.casefold() in logins and self.label.casefold() in labels
+
+
+class _TrustAny(IssueTrust):
+    def __init__(self) -> None:
+        object.__setattr__(self, "authors", frozenset())
+        object.__setattr__(self, "label", "")
+
+    def accepts(self, issue: OpenIssue) -> bool:
+        return True
 
 
 # Bench only: its inputs are captured or synthetic and carry no author. Never for a poster.
-TRUST_ANY = IssueTrust(authors=frozenset(), label="", any_issue=True)
+TRUST_ANY: IssueTrust = _TrustAny()
 
 
 @dataclass(frozen=True)

@@ -104,3 +104,5 @@ def test_schema_retries_have_a_ceiling():
     with pytest.raises(ValueError, match="MOF_AGENTS_A1_MAX_SCHEMA_RETRIES: must be <= 10"):
         A1Settings.from_env({"MOF_AGENTS_A1_MAX_SCHEMA_RETRIES": "100000"})
     assert A1Settings.from_env({"MOF_AGENTS_A1_MAX_SCHEMA_RETRIES": "10"}).max_schema_retries == 10
+    with pytest.raises(ValueError, match="max_schema_retries must be <= 10"):
+        A1Settings(max_schema_retries=50)
