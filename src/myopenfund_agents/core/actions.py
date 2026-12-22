@@ -10,6 +10,7 @@ from myopenfund_agents.settings import A1Settings
 AGENT = "a1"
 # `unknown` says nothing of the cause: many of them are not one problem (the detector groups the crashed sources).
 _NOT_GROUPED = {Category.GENERAL_OUTAGE, Category.CADENCE_OVERDUE, Category.UNKNOWN}
+OUTAGE_EVIDENCE_MAX = 500  # longest evidence line of a general outage
 SEVERITY_RANK = {Severity.INFO: 0, Severity.WARN: 1, Severity.ERROR: 2}
 
 
@@ -106,7 +107,10 @@ def group_outages(findings: Findings, settings: A1Settings) -> Findings:
 
 
 def outage(codes: list[str]) -> Finding:
-    evidence = f"sources: {', '.join(codes)}"
+    shown = ", ".join(codes)
+    room = OUTAGE_EVIDENCE_MAX - len("sources: ")
+    if len(shown) > room:  # whole codes only: half of a denied host would pass every later scan
+        shown = shown[: room + 1].rpartition(",")[0]
     return Finding(
         source_code="*",
         category=Category.GENERAL_OUTAGE,
@@ -114,7 +118,7 @@ def outage(codes: list[str]) -> Finding:
         title=f"General outage: {len(codes)} sources failing"[:120],
         diagnosis="Many sources failed in the same way tonight, which points to a shared cause rather than "
         "independent source problems.",
-        evidence=[evidence[:500]],
+        evidence=[f"sources: {shown}"],
     )
 
 

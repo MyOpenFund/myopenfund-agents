@@ -7,6 +7,7 @@ from myopenfund_agents.core.actions import (
     Kind,
     fingerprint,
     group_outages,
+    outage,
     plan_actions,
 )
 from myopenfund_agents.core.findings import Category, Finding, Findings, Severity
@@ -157,6 +158,14 @@ def test_open_issue_in_another_repo_is_not_commented():
     for issues in ([real, spoof], [spoof, real]):
         acts = plan_actions(fs, issues, repo_of, "default", S, trust=TRUST_ANY)
         assert [(a.kind, a.repo, a.issue_number) for a in acts] == [(Kind.COMMENT, "central-bank-corpus", 7)]
+
+
+def test_outage_evidence_is_cut_between_two_source_codes():
+    full = [f"bank-{i:02d}" for i in range(54)]  # 493 characters with "sources: "
+    assert outage([*full, "abcde"]).evidence == [f"sources: {', '.join(full)}, abcde"]  # exactly 500
+    assert outage([*full, "abcdef"]).evidence == [f"sources: {', '.join(full)}"]
+    assert outage([*full, "abcde", "f"]).evidence == [f"sources: {', '.join(full)}, abcde"]
+    assert outage(["a" * 600, "b"]).evidence == ["sources: "]
 
 
 def test_summary_issue_in_another_repo_is_not_commented():

@@ -68,6 +68,9 @@ class NightSummary:
     blocks: dict[str, str] = field(default_factory=dict)  # every unusual source's block, the omitted ones too
     # The rendered line of every failing run with no per-source detail, also those the budget cut from the text.
     unexplained_runs: list[str] = field(default_factory=list)
+    # Each value cut in the lines above -> the whole texts it was cut from. A scan of a line misses a detail the cut
+    # left half of: `triage` scans these too. Raw, never published.
+    cut_from: dict[str, set[str]] = field(default_factory=dict, repr=False)
 
 
 def is_bad(row: RunRow | SourceRunRow) -> bool:
@@ -100,7 +103,7 @@ def _implicated(rows: list[SourceRunRow]) -> list[SourceRunRow]:
     return [r for r in rows if is_bad(r) and not (r.run_id in explained and _is_degraded(r) and not _has_own_signal(r))]
 
 
-def _cleared_lines(rows: list[SourceRunRow], implicated: set[int], max_chars: int, budget: int) -> list[str]:
+def _cleared_lines(rows: list[SourceRunRow], implicated: set[int], cut: "_Cutter", budget: int) -> list[str]:
     cleared: dict[tuple[str, str], set[str]] = defaultdict(set)
     for r in rows:
         if is_bad(r) and id(r) not in implicated:
@@ -112,7 +115,7 @@ def _cleared_lines(rows: list[SourceRunRow], implicated: set[int], max_chars: in
     skipped = 0
     for (run_id, command), codes in cleared.items():
         head = (
-            f"Degraded run {clean(run_id)} ({_cut(clean(command), max_chars)}): "
+            f"Degraded run {clean(run_id)} ({cut(clean(command))}): "
             "no signal of their own, not flagged for it: "
         )
         names = _names(sorted(codes), max(share - len(head), 0))
@@ -133,10 +136,19 @@ def clean(value: Any) -> str:
     return " ".join(text.replace("<", "‹").split())
 
 
-def _cut(text: str, max_chars: int) -> str:
-    if len(text) <= max_chars:
-        return text
-    return text[: max(max_chars - 1, 0)] + "…"
+@dataclass
+class _Cutter:
+    """Cuts a value to `max_chars` and records the whole text of what it cut (see `NightSummary.cut_from`)."""
+
+    max_chars: int
+    cut_from: dict[str, set[str]] = field(default_factory=dict)
+
+    def __call__(self, text: str) -> str:
+        if len(text) <= self.max_chars:
+            return text
+        short = text[: max(self.max_chars - 1, 0)] + "…"
+        self.cut_from.setdefault(short, set()).add(text)
+        return short
 
 
 def _names(codes: list[str], budget: int) -> str:
@@ -201,12 +213,13 @@ def _source_state(
     corpus_hint: str | None,
     implicated: set[int],
     settings: A1Settings,
+    cut: _Cutter,
 ) -> SourceState:
     samples: list[str] = []
     for row in tonight:
         for sample in row.error_samples:
             if len(samples) < settings.error_samples_per_source:
-                samples.append(_cut(clean(sample), settings.error_sample_max_chars))
+                samples.append(cut(clean(sample)))
     corpus = next((r.corpus for r in tonight if r.corpus), corpus_hint)
     state = SourceState(
         source_code=code,
@@ -250,7 +263,7 @@ def _source_state(
     return state
 
 
-def _block(state: SourceState, max_chars: int) -> str:
+def _block(state: SourceState, cut: _Cutter) -> str:
     lines = [
         f"[{clean(state.source_code)}] corpus={clean(state.corpus or '-')} flags={','.join(state.flags)}",
         f"{TONIGHT_PREFIX} seen={state.docs_seen} new={state.docs_new} failed={state.docs_failed} "
@@ -261,8 +274,8 @@ def _block(state: SourceState, max_chars: int) -> str:
         f"{DAYS_LATE_PREFIX}{_fmt(state.days_late)} open_discovery_errors={state.open_discovery_errors}",
     ]
     if state.failed_commands:
-        commands = dict.fromkeys(_cut(clean(c), max_chars) for c in state.failed_commands)
-        lines.append(f"{FAILED_COMMANDS_PREFIX} " + _names(list(commands), max_chars + 20))
+        commands = dict.fromkeys(cut(clean(c)) for c in state.failed_commands)
+        lines.append(f"{FAILED_COMMANDS_PREFIX} " + _names(list(commands), cut.max_chars + 20))
     lines += [f"{SAMPLE_PREFIX} {s}" for s in state.error_samples]
     return "\n".join(lines) + "\n"
 
@@ -271,9 +284,9 @@ def _failing_label(run: RunRow, has_detail: bool) -> str:
     return clean(run.run_id) if has_detail else clean(run.run_id) + NO_DETAIL_SUFFIX
 
 
-def _run_line(run: RunRow, has_detail: bool, max_chars: int) -> str:
+def _run_line(run: RunRow, has_detail: bool, cut: _Cutter) -> str:
     return (
-        f"{_failing_label(run, has_detail)}: {_cut(clean(run.tool), max_chars)} {_cut(clean(run.command), max_chars)} "
+        f"{_failing_label(run, has_detail)}: {cut(clean(run.tool))} {cut(clean(run.command))} "
         f"outcome={clean(run.outcome or '-')} exit={_fmt(run.exit_code)}"
     )
 
@@ -284,6 +297,7 @@ def _omitted_line(codes: list[str], budget: int) -> str:
 
 
 def build_summary(inputs: NightInputs, settings: A1Settings) -> NightSummary:
+    cut = _Cutter(settings.error_sample_max_chars)
     # Unfinished rows (in flight or crashed without a finish) never enter the night or the history.
     runs = [r for r in inputs.runs if r.finished_at is not None]
     tonight_rows = [r for r in inputs.source_runs if r.finished_at is not None]
@@ -333,6 +347,7 @@ def build_summary(inputs: NightInputs, settings: A1Settings) -> NightSummary:
             corpus_hints.get(code),
             implicated,
             settings,
+            cut,
         )
         for code in codes
     ]
@@ -366,7 +381,7 @@ def build_summary(inputs: NightInputs, settings: A1Settings) -> NightSummary:
     if inputs.cadence is None:
         tail.append(CADENCE_UNKNOWN_LINE)
     note_budget = min(settings.note_char_budget, settings.summary_char_budget // 2) // 2
-    tail += _cleared_lines(tonight_rows, implicated, settings.error_sample_max_chars, note_budget)
+    tail += _cleared_lines(tonight_rows, implicated, cut, note_budget)
     long_overdue = [c for c in inputs.cadence or [] if _long_overdue(c, settings)]
     if long_overdue:
         names = _names(sorted({c.source_code for c in long_overdue}), max(note_budget - 100, 0))
@@ -383,7 +398,7 @@ def build_summary(inputs: NightInputs, settings: A1Settings) -> NightSummary:
         room = min(settings.failing_runs_char_budget, settings.summary_char_budget // 4)
         used = len(f"... and {len(failing)} more failing runs, {len(failing)} with no per-source detail\n")
         for listed, run in enumerate(failing):
-            line = f"- {_run_line(run, run.run_id in run_ids_with_detail, settings.error_sample_max_chars)}"
+            line = f"- {_run_line(run, run.run_id in run_ids_with_detail, cut)}"
             if used + len(line) + 1 > room:
                 bare = sum(1 for r in failing[listed:] if r.run_id not in run_ids_with_detail)
                 note = f", {bare} with no per-source detail" if bare else ""
@@ -397,7 +412,7 @@ def build_summary(inputs: NightInputs, settings: A1Settings) -> NightSummary:
     budget = settings.summary_char_budget
     omitted: list[str] = []
     for i, state in enumerate(unusual_states):
-        block = "\n" + _block(state, settings.error_sample_max_chars)
+        block = "\n" + _block(state, cut)
         # Room stays for naming every source after this one (at most a quarter of the budget).
         rest = [s.source_code for s in unusual_states[i + 1 :]]
         reserve = min(len(_omitted_line(rest, budget)), budget // 4) if rest else 0
@@ -414,9 +429,8 @@ def build_summary(inputs: NightInputs, settings: A1Settings) -> NightSummary:
         normal_count=normal_count,
         failing_runs=failing_runs,
         no_run=no_run,
-        blocks={s.source_code: _block(s, settings.error_sample_max_chars) for s in unusual_states},
+        blocks={s.source_code: _block(s, cut) for s in unusual_states},
         # Sorted, so the evidence of the finding never depends on the order the rows came in.
-        unexplained_runs=sorted(
-            _run_line(r, False, settings.error_sample_max_chars) for r in failing if r.run_id not in run_ids_with_detail
-        ),
+        unexplained_runs=sorted(_run_line(r, False, cut) for r in failing if r.run_id not in run_ids_with_detail),
+        cut_from=cut.cut_from,
     )

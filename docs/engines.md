@@ -114,7 +114,7 @@ at or above a non-zero `CADENCE_NEW_MAX_DAYS`.
 | `SUMMARY_CHAR_BUDGET` | 12000 | maximum summary size sent to the model (below about 1000 the fixed header lines alone can exceed it) |
 | `NOTE_CHAR_BUDGET` | 2000 | characters for the degraded-run and the long-overdue lines, each group at most half of it, never over half the summary budget |
 | `FAILING_RUNS_CHAR_BUDGET` | 3000 | characters for the failing-run lines, never over a quarter of the summary budget; the rest is counted |
-| `ERROR_SAMPLE_MAX_CHARS` | 300 | maximum length of one error sample |
+| `ERROR_SAMPLE_MAX_CHARS` | 300 | maximum length of one error sample, command or tool name; the whole text is scanned for infrastructure details before the cut |
 | `ERROR_SAMPLES_PER_SOURCE` | 3 | error samples kept per source |
 | `GENERAL_OUTAGE_MIN_SOURCES` | 5 | more sources than this with the same category (never `cadence_overdue` or `unknown`), or matched by the detector's failed-run row, are grouped as one general outage |
 | `MAX_NEW_ISSUES_PER_RUN` | 5 | above this, new issues collapse into one summary issue that carries **titles only** (with their fingerprints): no diagnosis, explanation or evidence line |
@@ -132,9 +132,9 @@ at or above a non-zero `CADENCE_NEW_MAX_DAYS`.
 
 A few literals remain in the code. They shape text, they do not judge a night, so they are fixed
 constants rather than settings: `REASON_CHARS` (300, the longest slice of CLI output quoted in a
-`claude-code` error), `FRESH_CADENCE` (12 h, how soon after the night a capture may still trust the
-"now only" cadence view), and the 500 / 1900 character cuts on an evidence line and on the body of a
-summary issue.
+`claude-code` error, cut between two words), `FRESH_CADENCE` (12 h, how soon after the night a capture may still trust the
+"now only" cadence view), and the 500 / 1900 character cuts on the evidence line of a general outage
+(between two source codes) and on the body of a summary issue (between two lines).
 
 ### Failures shared by several sources
 
@@ -158,7 +158,9 @@ never hidden. Long overdue cadence series are counted and their sources named, n
   secret split over two lines), every text of the finding becomes the marker. Control, format and blank characters
   (zero-width, bidi overrides, variation selectors, fillers, the braille blank) are removed first, and each text is
   also scanned with combining marks, symbols and non-ASCII spaces removed, so none of them can hide an address. Each text is scanned once more
-  after neutralising and cutting, since a cut can make a detail (`/srv/database` cut to `/srv/data`).
+  after neutralising and cutting, since a cut can make a detail (`/srv/database` cut to `/srv/data`). An error
+  sample, a command or a tool name longer than `ERROR_SAMPLE_MAX_CHARS` is scanned whole, before the cut: every line
+  that shows one whose whole text carries a detail is withheld, wherever in the text the detail is.
 - **The engine sees the same withheld texts**: the night summary line by line and the findings' evidence. A source
   code that itself carries a detail becomes `withheld-<8 hex of its SHA-256>` in the prompt and in the plans' keys:
 distinct per source, stable across nights, and routed to the source's repo. A model diagnosis is
@@ -177,7 +179,8 @@ distinct per source, stable across nights, and routed to the source's repo. A mo
 
 Not covered, so a poster must handle them: the keys `source_code`, `fingerprint` and `repo` are left raw unless they
 carry a detail (they must agree with open issues) and belong in code spans; evidence is best shown in a fenced
-block; `Triage.detected`, `summary` and `result` are raw; `engine_error` and the checked `kept`, `dropped_copies`
+block; `Triage.detected`, `summary` and `result` are raw (a line of `detected` that a cut left with a part of a
+detail is withheld already, since the bench report shows them); `engine_error` and the checked `kept`, `dropped_copies`
 and `observations` are sanitised with the same scan but not neutralised.
 
 ## Bench commands

@@ -1,17 +1,22 @@
+import json
+import subprocess
+from datetime import timedelta
+
 import pytest
 
 import myopenfund_agents.core.triage as triage_mod
-from conftest import night, src_run
+from conftest import END, night, src_run
 from myopenfund_agents.core.actions import TRUST_ANY, Kind, plan_actions
 from myopenfund_agents.core.detector import detect
 from myopenfund_agents.core.explanations import Explanation, Explanations, Quote
 from myopenfund_agents.core.findings import Category, Findings, Severity
-from myopenfund_agents.core.inputs import OpenIssue
+from myopenfund_agents.core.inputs import OpenIssue, RunRow
 from myopenfund_agents.core.prompt import explain_prompt
 from myopenfund_agents.core.publish import publishable
 from myopenfund_agents.core.summary import build_summary
 from myopenfund_agents.core.triage import triage
 from myopenfund_agents.engines.base import EngineError
+from myopenfund_agents.engines.claude_code_engine import REASON_CHARS, ClaudeCodeEngine
 from myopenfund_agents.engines.fake import FakeEngine
 from myopenfund_agents.sanitise import DenyList, error_text, violations
 from myopenfund_agents.settings import A1Settings
@@ -582,3 +587,159 @@ def test_dropped_copies_observations_and_engine_errors_use_the_same_scan():
     assert t.checked.observations == ["fine"]
     failed = _run(inp, _engine(EngineError(f"cannot reach {hidden}")), deny=deny)
     assert failed.engine_error is not None and "internal" not in failed.engine_error
+
+
+# --- a detail that a cut leaves half of --------------------------------------------------------------------------
+
+CUT_DENY = DenyList(hosts=["nas.internal.example"], path_roots=["/srv/data"])
+# (reason, detail, how much of it the cut leaves): the part left passes the scan
+HALVES = [
+    ("github_token", "ghp_" + "a" * 36, 15),
+    ("private_ip", "192.168.17.203", 10),
+    ("deny_host", "nas.internal.example:5432", 14),
+    ("deny_path", "/srv/data/vault.db", 7),
+]
+
+
+def _straddling(detail, left, cap=S.error_sample_max_chars):
+    """A text of which the cut to `cap` characters leaves the first `left` characters of the detail."""
+    text = "e" * (cap - 2 - left) + " " + detail + " refused"
+    assert text[: cap - 1].endswith(" " + detail[:left])
+    return text
+
+
+def _failed_run(**kw):
+    values = {"run_id": "r1", "tool": "harvester", "command": "harvest", "finished_at": END - timedelta(hours=1)}
+    return RunRow(**{**values, "outcome": "failed", "exit_code": 1, **kw})
+
+
+def _cleared(text):
+    """One degraded run: aa explains it, bb is named on the line of the run, which shows the command."""
+    kw = {"run_id": "r1", "command": text, "outcome": "degraded", "exit_code": 3}
+    return night([src_run("aa", fetch_errors=3, **kw), src_run("bb", **kw)])
+
+
+# Every place where a text of the night is cut, with the start of the summary line that shows it.
+NO_DETAIL = "- r1 (no per-source detail: failed before or outside sources): "
+CUT_SITES = {
+    "sample": (lambda text: night([src_run("aa", fetch_errors=3, error_samples=[text])]), "  sample: "),
+    "failed command": (
+        lambda text: night([src_run("aa", outcome="failed", exit_code=1, command=text)]),
+        "  failed_commands: ",
+    ),
+    "cleared run": (_cleared, "Degraded run r1 ("),
+    "run command": (lambda text: night(runs=[_failed_run(command=text)]), NO_DETAIL + "harvester "),
+    "run tool": (lambda text: night(runs=[_failed_run(tool=text)]), NO_DETAIL),
+}
+
+
+def _summary_shown(prompt):
+    return prompt.split("<summary>\n")[1].split("</summary>")[0]
+
+
+@pytest.mark.parametrize(("reason", "detail", "left"), HALVES, ids=[h[0] for h in HALVES])
+@pytest.mark.parametrize("site", CUT_SITES)
+def test_a_detail_cut_in_two_is_withheld_like_a_whole_one(site, reason, detail, left):
+    make, line_start = CUT_SITES[site]
+    inp = make(_straddling(detail, left))
+    raw = build_summary(inp, S).text
+    halves = [line for line in raw.split("\n") if detail[:left] in line]
+    assert any(line.startswith(line_start + "eee") for line in halves)
+    assert violations(raw, CUT_DENY) == []  # the scan of the cut text alone misses it
+    eng = _engine(EngineError("boom"))
+    t = _run(inp, eng, deny=CUT_DENY)
+    marker = f"withheld ({reason})"
+    assert t.actions and all(detail[:left] not in x for x in _texts(t)) and any(marker in x for x in _texts(t))
+    assert detail[:left] not in eng.prompts[0]
+    assert _summary_shown(eng.prompts[0]).split("\n").count(marker) == len(halves)
+    assert all(detail[:left] not in line for d in t.detected for line in d.finding.evidence)  # the bench reports these
+    # the same night with the detail before the cut gives the same alerts
+    whole = _run(make(f"{detail} refused"), None, deny=CUT_DENY)
+    assert t.findings == whole.findings and t.actions == whole.actions
+
+
+@pytest.mark.parametrize("site", CUT_SITES)
+def test_a_clean_text_is_cut_and_shown_as_before(site):
+    make, line_start = CUT_SITES[site]
+    text = "e" * 280 + " /srv/database is full, nothing to hide here"
+    inp, shown = make(text), text[: S.error_sample_max_chars - 1] + "…"
+    eng = _engine(EngineError("boom"))
+    t = _run(inp, eng, deny=CUT_DENY)
+    assert eng.prompts == [explain_prompt(build_summary(inp, S).text, _detected(inp))]
+    assert "\n" + line_start + shown in _summary_shown(eng.prompts[0])
+    assert t.detected == _detected(inp) and t.findings == [d.finding for d in _detected(inp)]
+    assert any(shown in x for x in _texts(t))
+
+
+def test_a_detail_wholly_after_the_cut_withholds_the_text_too():
+    """As for an engine error: the scan says that a text carries a detail, not where."""
+    inp = night([src_run("aa", fetch_errors=3, error_samples=["e" * 400 + " 192.168.17.203"])])
+    assert "withheld (private_ip)" in _run(inp, None).findings[0].evidence
+
+
+def test_only_the_line_with_the_cut_detail_is_withheld():
+    clean = "f" * 400
+    inp = night(
+        [
+            src_run("aa", fetch_errors=3, error_samples=[_straddling("192.168.17.203", 10), clean, "HTTP 503"]),
+            src_run("bb", fetch_errors=2, error_samples=[clean]),
+        ]
+    )
+    aa, bb = _run(inp, None, deny=CUT_DENY).findings
+    before = [d.finding for d in _detected(inp)]
+    assert aa.evidence[-3:] == ["withheld (private_ip)", "  sample: " + "f" * 299 + "…", "  sample: HTTP 503"]
+    assert aa.evidence[:-3] == before[0].evidence[:-3] and bb == before[1]
+
+
+def test_a_detail_hidden_by_an_invisible_character_and_cut_in_two_is_withheld():
+    inp = night([src_run("aa", fetch_errors=3, error_samples=[_straddling("192.168.\u200b17.203", 11)])])
+    assert "withheld (private_ip)" in _run(inp, None).findings[0].evidence
+
+
+def test_every_reason_of_a_line_with_a_cut_detail_is_named():
+    text = "password=hunter2222 " + _straddling("192.168.17.203", 10)[20:]
+    inp = night([src_run("aa", fetch_errors=3, error_samples=[text])])
+    assert "withheld (credential, private_ip)" in _run(inp, None).findings[0].evidence
+
+
+def test_a_source_code_cut_in_two_in_a_title_is_withheld():
+    code = "a" * 85 + ".nas.internal.example"
+    inp = night([src_run(code, fetch_errors=3)])
+    title = _detected(inp)[0].finding.title
+    assert "nas.internal" in title and violations(title, CUT_DENY) == []
+    eng = _engine(EngineError("boom"))
+    t = _run(inp, eng, deny=CUT_DENY)
+    assert t.findings[0].title == t.actions[0].finding.title == "withheld (deny_host)"
+    assert all("nas.int" not in x for x in [*_texts(t), eng.prompts[0]])
+
+
+def test_an_outage_never_shows_half_of_a_source_code():
+    # sorted, the denied code crosses the 500th character of the evidence line
+    codes = [f"bank-{i:02d}" for i in range(54)] + ["nas.internal.example", "zz"]
+    t = _run(night([src_run(c, fetch_errors=3) for c in codes]), None, deny=CUT_DENY)
+    assert [f.category for f in t.findings] == [Category.GENERAL_OUTAGE]
+    assert t.findings[0].evidence == [f"sources: {', '.join(codes[:54])}"]
+    assert t.actions[0].finding.title == "General outage: 56 sources failing"
+
+
+def test_an_engine_error_hiding_a_detail_is_scanned_before_the_cut():
+    s = A1Settings(engine_error_max_chars=40)
+    t = _run(_inputs(), _engine(RuntimeError("y" * 28 + " 192.168.\u200b17.203 refused")), s)
+    assert t.engine_error == "withheld (private_ip)"
+
+
+@pytest.mark.parametrize(("reason", "detail", "left"), HALVES, ids=[h[0] for h in HALVES])
+@pytest.mark.parametrize("stream", ["result", "stdout", "stderr"])
+def test_half_of_a_detail_in_the_output_of_the_cli_is_not_in_the_engine_error(stream, reason, detail, left):
+    text = _straddling(detail, left, REASON_CHARS)
+    out = {"result": json.dumps({"type": "result", "is_error": True, "result": text}), "stdout": text, "stderr": ""}
+    err = text if stream == "stderr" else ""
+
+    def failing(cmd, stdin_text, env, timeout_s):
+        return subprocess.CompletedProcess(cmd, 1, stdout=out[stream], stderr=err)
+
+    env = {"CLAUDE_CODE_OAUTH_TOKEN": "not-a-real-token"}
+    st = A1Settings(max_schema_retries=0, engine_error_max_chars=2000)
+    t = _run(_inputs(), ClaudeCodeEngine(st, env=env, runner=failing), st, deny=CUT_DENY)
+    assert detail[:left] not in t.engine_error
+    assert "exit code 1" in t.engine_error and "eeee…" in t.engine_error  # the rest of the message stays

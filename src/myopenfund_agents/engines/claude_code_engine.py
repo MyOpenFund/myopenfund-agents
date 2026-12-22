@@ -156,8 +156,10 @@ def check_env(env: Mapping[str, str]) -> None:
 
 
 def _short(text: str) -> str:
+    """The text on one line, cut between two words: `triage` scans the message, and half of an address, a host, a path
+    or a token would pass that scan."""
     text = " ".join(text.split())
-    return text if len(text) <= REASON_CHARS else text[: REASON_CHARS - 1] + "…"
+    return text if len(text) <= REASON_CHARS else text[:REASON_CHARS].rpartition(" ")[0] + "…"
 
 
 class CLIError(EngineError):
