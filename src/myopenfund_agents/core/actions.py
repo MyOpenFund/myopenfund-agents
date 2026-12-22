@@ -31,6 +31,8 @@ class IssueTrust:
     def __post_init__(self) -> None:
         if not isinstance(self.authors, frozenset) or not all(isinstance(a, str) for a in self.authors):
             raise TypeError("IssueTrust.authors must be a frozenset of logins")  # a bare string would accept "m"
+        if not self.authors:  # it would trust nobody without a word: every finding a new issue, every night
+            raise ValueError("IssueTrust.authors is empty; to comment on no open issue, pass trust=None")
         if not isinstance(self.label, str):
             raise TypeError("IssueTrust.label must be a string")
         for value in (*self.authors, self.label):

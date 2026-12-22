@@ -172,6 +172,7 @@ distinct per source, stable across nights, and routed to the source's repo. A mo
 - **Only trusted issues are commented.** `triage()` and `plan_actions()` take a required `trust`: an `IssueTrust`
   (the bot logins, exactly as the API returns them, for example `my-app[bot]`, compared without case, and a label
   an issue must carry, also without case) or `None` (comment on no open issue, so every finding opens a new one).
+  An empty set of logins is refused: it would do what `None` does without a word.
   The bench passes `TRUST_ANY`: its inputs carry no issue author.
 
 Not covered, so a poster must handle them: the keys `source_code`, `fingerprint` and `repo` are left raw unless they

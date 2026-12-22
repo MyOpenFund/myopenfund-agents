@@ -239,6 +239,12 @@ def test_issue_trust_edges():
     assert not IssueTrust(authors=frozenset({"m"}), label="a1").accepts(issue)
 
 
+def test_issue_trust_refuses_an_empty_author_set():
+    """It would accept no issue without a word: every finding a new issue, every night."""
+    with pytest.raises(ValueError, match="authors is empty.*trust=None"):
+        IssueTrust(authors=frozenset(), label="a1")
+
+
 @pytest.mark.parametrize(
     ("authors", "label"), [(frozenset({" bot "}), "a1"), (frozenset({"bot"}), " "), (frozenset({"bot"}), 1)]
 )
