@@ -2,7 +2,7 @@ import pytest
 
 import myopenfund_agents.core.triage as triage_mod
 from conftest import night, src_run
-from myopenfund_agents.core.actions import Kind, plan_actions
+from myopenfund_agents.core.actions import TRUST_ANY, Kind, plan_actions
 from myopenfund_agents.core.detector import detect
 from myopenfund_agents.core.explanations import Explanation, Explanations, Quote
 from myopenfund_agents.core.findings import Category, Findings, Severity
@@ -42,7 +42,7 @@ def _all(inputs, **kw):
 
 
 def _run(inputs, engine, settings=S, deny=DENY):
-    return triage(inputs, engine, settings, {}, "orch", deny)
+    return triage(inputs, engine, settings, {}, "orch", deny, trust=TRUST_ANY)
 
 
 def _keys(t):
@@ -99,7 +99,7 @@ def test_fallback_actions_are_the_detected_findings_exactly():
     inp = _inputs()
     t = _run(inp, None)
     detected = _detected(inp)
-    expected = plan_actions(Findings(findings=[d.finding for d in detected]), [], {}, "orch", S)
+    expected = plan_actions(Findings(findings=[d.finding for d in detected]), [], {}, "orch", S, trust=TRUST_ANY)
     assert t.actions == expected
     assert t.findings == [d.finding for d in detected]
 
@@ -310,7 +310,7 @@ def test_repo_of_routes_actions_in_both_plans():
     inp = _inputs()
     repos = {"aa": "repo-a"}
     for eng in (None, _engine(_all(inp))):
-        t = triage(inp, eng, S, repos, "orch", DENY)
+        t = triage(inp, eng, S, repos, "orch", DENY, trust=TRUST_ANY)
         assert [a.repo for a in t.actions] == ["repo-a", "orch"]
         assert t.actions[0].fingerprint == "a1:repo-a:aa:source_site_down"
     assert not t.degraded

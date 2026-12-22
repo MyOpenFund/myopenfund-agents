@@ -20,6 +20,27 @@ class Kind(StrEnum):
 
 
 @dataclass(frozen=True)
+class IssueTrust:
+    """Which open issues A1 may comment on: those opened by one of `authors` (GitHub logins, compared without case)
+    and carrying `label`. Anyone can open an issue with A1's fingerprint in a public repo; without this check a
+    stranger's issue would receive the alerts."""
+
+    authors: frozenset[str]
+    label: str
+    any_issue: bool = False  # TRUST_ANY only
+
+    def accepts(self, issue: OpenIssue) -> bool:
+        if self.any_issue:
+            return True
+        logins = {a.casefold() for a in self.authors}
+        return issue.author is not None and issue.author.casefold() in logins and self.label in issue.labels
+
+
+# Bench only: its inputs are captured or synthetic and carry no author. Never for a poster.
+TRUST_ANY = IssueTrust(authors=frozenset(), label="", any_issue=True)
+
+
+@dataclass(frozen=True)
 class Action:
     kind: Kind
     fingerprint: str
@@ -86,12 +107,17 @@ def plan_actions(
     default_repo: str,
     settings: A1Settings,
     no_run: bool = False,
+    *,
+    trust: IssueTrust | None,
 ) -> list[Action]:
     """Plan GitHub actions. On a no-run night (`NightSummary.no_run`), the ('*', unknown) finding takes the
     no-run fingerprint: no failing run exists that night, so it is never the chronic failing-run issue.
     An open issue is commented only in the repo the finding is planned for: one in another repo with the same
-    fingerprint is ignored, and the finding is new."""
-    open_by_key = {(i.repo, i.fingerprint): i for i in open_issues}
+    fingerprint is ignored, and the finding is new. Only issues `trust` accepts are considered, before anything
+    else (an untrusted duplicate never shadows the real one); `trust=None` accepts none, so every finding is new.
+    The choice is required: a poster must say whose issues it comments on."""
+    trusted = [i for i in open_issues if trust is not None and trust.accepts(i)]
+    open_by_key = {(i.repo, i.fingerprint): i for i in trusted}
     seen: set[str] = set()
     comments: list[Action] = []
     news: list[Action] = []

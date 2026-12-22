@@ -7,7 +7,7 @@ called, and any failure of the model leaves them as they are (spec sections 2 an
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
-from myopenfund_agents.core.actions import Action, plan_actions
+from myopenfund_agents.core.actions import Action, IssueTrust, plan_actions
 from myopenfund_agents.core.detector import Detected, detect
 from myopenfund_agents.core.explanations import WITHHELD, Checked, apply, check, id_error
 from myopenfund_agents.core.findings import Finding, Findings
@@ -48,6 +48,7 @@ def _plan(
     default_repo: str,
     settings: A1Settings,
     summary: NightSummary,
+    trust: IssueTrust | None,
 ) -> list[Action]:
     return plan_actions(
         Findings(findings=findings),
@@ -56,6 +57,7 @@ def _plan(
         default_repo,
         settings,
         no_run=summary.no_run,
+        trust=trust,
     )
 
 
@@ -104,11 +106,14 @@ def triage(
     repo_of: Mapping[str, str],
     default_repo: str,
     deny: DenyList,
+    *,
+    trust: IssueTrust | None,
 ) -> Triage:
+    """`trust`: whose open issues may be commented (see `plan_actions`); required."""
     summary = build_summary(inputs, settings)
     detected = detect(summary, settings)
     detected_findings = [d.finding for d in detected]
-    base = _plan(detected_findings, inputs, repo_of, default_repo, settings, summary)
+    base = _plan(detected_findings, inputs, repo_of, default_repo, settings, summary, trust)
     plain = Triage(detected, detected_findings, base, summary=summary)
     if engine is None or not (detected or settings.explain_green_nights):
         return plain
@@ -122,7 +127,7 @@ def triage(
             raise ValueError(error)
         checked = _published(check(result.explanations, detected, summary.text, settings, deny), detected, deny)
         findings = [apply(d, checked.kept.get(d.finding_id)) for d in detected]
-        actions = _reworded(base, _plan(findings, inputs, repo_of, default_repo, settings, summary))
+        actions = _reworded(base, _plan(findings, inputs, repo_of, default_repo, settings, summary, trust))
     except Exception as exc:  # noqa: BLE001 - whatever the model side does, the alert goes out
         text = error_text(exc, deny, settings.engine_error_max_chars)
         return Triage(detected, detected_findings, base, None, text, result, summary)

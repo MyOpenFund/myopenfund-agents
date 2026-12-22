@@ -78,6 +78,8 @@ class OpenIssue(BaseModel):
     number: int
     repo: str
     """Same string form as the `repo_of` / `default_repo` values (exact match); another form opens a new issue."""
+    author: str | None = None  # the issue author's login; checked against `IssueTrust` before any comment
+    labels: list[str] = []
 
 
 class NightInputs(BaseModel):
