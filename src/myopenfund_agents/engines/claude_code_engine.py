@@ -14,6 +14,8 @@ CLAUDE.local.md and .claude; with the default base, so must its app directory (`
 Directories above are not checked: the CLI also reads CLAUDE.md there, so the base must not sit under a directory
 other users can write (e.g. /tmp).
 The call is bounded by `A1Settings.engine_timeout_s` unless `timeout_s` is given.
+`effort` (MOF_AGENTS_EFFORT) is passed as `--effort`; unset, the CLI picks the model's default, which reports cannot
+name. A refusal (`stop_reason` "refusal") fails the call at once, without retry.
 """
 
 import json
@@ -44,6 +46,8 @@ BILLING_VARS = (
 # the allow-list cuts them, so the child never sees them.
 SECRET_VARS = (TOKEN_VAR, API_KEY_VAR, "ANTHROPIC_AUTH_TOKEN")
 DEFAULT_MODEL = "default"
+EFFORT_VAR = "MOF_AGENTS_EFFORT"
+EFFORTS = ("low", "medium", "high", "xhigh", "max")  # the CLI's `--effort` levels
 REASON_CHARS = 300  # longest slice of CLI output quoted in an error message
 
 
@@ -160,6 +164,23 @@ class CLIError(EngineError):
     """The CLI itself reported `is_error` (rate limit, auth, execution error): not retried."""
 
 
+class RefusalError(CLIError):
+    """The model declined to answer (`stop_reason` "refusal"): the same input to the same model would be declined
+    again, so it is not retried, and it is never reported as an invalid answer."""
+
+
+_CATEGORY_MAX = 40  # longest refusal category quoted; the documented ones are short snake_case names
+
+
+def _refusal(data: dict[str, Any]) -> RefusalError:
+    details = data.get("stop_details")
+    category = details.get("category") if isinstance(details, dict) else None
+    plain = isinstance(category, str) and 0 < len(category) <= _CATEGORY_MAX and category.isascii()
+    plain = plain and category.replace("_", "").isalnum()
+    shown = f", category {category}" if plain else ""
+    return RefusalError(f"the model refused to answer (stop_reason refusal{shown})")
+
+
 class AnswerError(EngineError):
     """The model's answer is unusable. `str()` is the detailed reason (logs, EngineError); `feedback` is what the
     model is told on the next attempt: fixed wording and our own field names only, never its text or the CLI's."""
@@ -232,6 +253,8 @@ def _identity(value: Any) -> Any:
 
 def _parse_data(data: dict[str, Any], limit: int, clean: Callable[[Any], Any] = _identity) -> Explanations:
     """The answer of the envelope: `structured_output`, else the outermost {…} in `result` (decoded, then `clean`ed)."""
+    if data.get("stop_reason") == "refusal":  # checked first: a refusal may also be flagged is_error
+        raise _refusal(data)
     if data.get("is_error"):
         detail = data.get("result")
         detail = _short(detail) if isinstance(detail, str) else ""
@@ -265,11 +288,17 @@ def _input_tokens(usage: dict[str, Any]) -> int | None:
     return base + sum(_int_or_none(usage.get(name)) or 0 for name in cached)
 
 
-def _usage_of(data: Any) -> tuple[int | None, int | None]:
-    """Input and output tokens of one attempt, when its output is a JSON envelope that reports them."""
+def _usage_of(data: Any) -> tuple[int | None, int | None, int | None, int | None]:
+    """Input (every class), output, cache read and cache write tokens of one attempt, when its output is a JSON
+    envelope that reports them. The two cache classes are parts of the input."""
     usage = data.get("usage") if isinstance(data, dict) else None
     usage = usage if isinstance(usage, dict) else {}
-    return _input_tokens(usage), _int_or_none(usage.get("output_tokens"))
+    return (
+        _input_tokens(usage),
+        _int_or_none(usage.get("output_tokens")),
+        _int_or_none(usage.get("cache_read_input_tokens")),
+        _int_or_none(usage.get("cache_creation_input_tokens")),
+    )
 
 
 def _add(total: int | None, value: int | None) -> int | None:
@@ -293,8 +322,12 @@ class ClaudeCodeEngine:
         timeout_s: float | None = None,
         env: Mapping[str, str] | None = None,
         runner: Runner = _run,
+        effort: str | None = None,
     ) -> None:
+        if effort is not None and effort not in EFFORTS:
+            raise EngineError(f"claude-code: {EFFORT_VAR} must be one of {', '.join(EFFORTS)}, got {effort!r}")
         self.model = model
+        self.effort = effort
         self._settings = settings
         self._binary = binary
         self._timeout_s = settings.engine_timeout_s if timeout_s is None else timeout_s
@@ -322,6 +355,8 @@ class ClaudeCodeEngine:
         ]
         if self.model != DEFAULT_MODEL:
             cmd += ["--model", self.model]
+        if self.effort is not None:  # unset: the CLI's default for the model, which reports cannot name
+            cmd += ["--effort", self.effort]
         return cmd
 
     def _redact(self, text: str) -> str:
@@ -372,6 +407,8 @@ class ClaudeCodeEngine:
         reason, feedback = "", None
         tokens_in: int | None = None
         tokens_out: int | None = None
+        cache_read: int | None = None
+        cache_write: int | None = None
         start = time.monotonic()
         for attempt in range(attempts):
             sent = prompt
@@ -388,11 +425,13 @@ class ClaudeCodeEngine:
             feedback = None
             try:
                 data = self._redact_decoded(_envelope(stdout))
-                used_in, used_out = _usage_of(data)
+                used_in, used_out, used_read, used_write = _usage_of(data)
                 tokens_in = _add(tokens_in, used_in)
                 tokens_out = _add(tokens_out, used_out)
+                cache_read = _add(cache_read, used_read)
+                cache_write = _add(cache_write, used_write)
                 parsed = _parse_data(data, limit, self._redact_decoded)
-            except CLIError as exc:  # rate limit, auth, execution error: fail fast, no retry
+            except CLIError as exc:  # rate limit, auth, execution error, refusal: fail fast, no retry
                 raise self._fail(f"{exc} (exit code {completed.returncode})") from exc
             except EngineError as exc:
                 reason = str(exc)
@@ -416,5 +455,8 @@ class ClaudeCodeEngine:
                 input_tokens=tokens_in,
                 output_tokens=tokens_out,
                 explanations=parsed,
+                cache_read_tokens=cache_read,
+                cache_write_tokens=cache_write,
+                effort=self.effort,
             )
         raise self._fail(f"no valid explanations after {attempts} attempts; last failure: {reason}")

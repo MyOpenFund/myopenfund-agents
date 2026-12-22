@@ -990,3 +990,94 @@ def test_report_withholds_a_dropped_diagnosis_with_its_own_deny_list(tmp_path, g
     (got,) = attempt["dropped_explanations"]
     assert got["diagnosis"] == "withheld (deny_host)" and got["quotes"][0]["text"] == "a made up quote"
     assert scores[0].explained == 0
+
+
+# --- harness audit follow-ups (TASK-17) ---
+
+
+class _CachedEngine(_TokenEngine):
+    effort = "high"
+
+    def explain(self, prompt, ids):
+        return EngineResult(
+            self.name, self.model, 0.5, 0, 1200, 80, explanations=self.answer,
+            cache_read_tokens=1000, cache_write_tokens=150, effort="high",
+        )  # fmt: skip
+
+
+def test_attempt_keeps_cache_classes_and_report_names_the_effort(tmp_path, green_history):
+    n = _known_problem_night(green_history)
+    engine = _CachedEngine(_answer())
+    scores, verdicts = run_bench([n], engine, A1Settings(), 1, load_thresholds(THRESHOLDS, "local"))
+    (attempt,) = scores[0].attempts
+    assert (attempt.cache_read_tokens, attempt.cache_write_tokens) == (1000, 150)
+    md = write_report(tmp_path, engine, "local", scores, verdicts, **_rec("local"))
+    assert md.name.endswith("-tokens-scripted-high.md")
+    text = md.read_text(encoding="utf-8")
+    assert "Effort: high." in text and "| cache read tokens | 1000 |" in text
+    payload = json.loads(md.with_suffix(".json").read_text(encoding="utf-8"))
+    assert payload["effort"] == "high"
+    assert payload["reported"]["cache write tokens"]["total"] == 150
+
+
+def test_report_says_when_no_effort_was_set(tmp_path, green_history):
+    n = _known_problem_night(green_history)
+    engine = _fake()
+    scores, verdicts = run_bench([n], engine, A1Settings(), 1, load_thresholds(THRESHOLDS, "local"))
+    md = write_report(tmp_path, engine, "local", scores, verdicts, **_rec("local"))
+    assert "Effort: not set (the engine's default)." in md.read_text(encoding="utf-8")
+    assert json.loads(md.with_suffix(".json").read_text(encoding="utf-8"))["effort"] is None
+    assert md.name.endswith("-fake-scripted.md")
+
+
+class _Claude:
+    name = "claude-code"
+
+    def __init__(self, model="claude-opus-5-5", effort="high"):
+        self.model, self.effort = model, effort
+
+
+@pytest.mark.parametrize(
+    ("engine", "missing"),
+    [(_Claude(model="default"), "MOF_AGENTS_MODEL"), (_Claude(effort=None), "MOF_AGENTS_EFFORT")],
+)
+def test_prod_bench_refuses_an_unpinned_claude_code_engine(green_history, engine, missing):
+    n = _known_problem_night(green_history)
+    with pytest.raises(BenchConfigError, match=missing):
+        run_bench([n], engine, A1Settings(), 1, load_thresholds(THRESHOLDS, "prod"), profile="prod")
+
+
+def test_pin_is_required_for_prod_only(green_history):
+    from myopenfund_agents.bench.runner import pin_error
+
+    assert pin_error(_Claude(model="default", effort=None), "local") is None
+    assert pin_error(_Claude(), "prod") is None
+    assert pin_error(_fake(), "prod") is None  # an engine without an effort setting needs a model only
+
+
+@pytest.mark.parametrize(
+    ("model", "effort", "missing"), [(None, "high", "MOF_AGENTS_MODEL"), ("claude-opus-5-5", None, "MOF_AGENTS_EFFORT")]
+)
+def test_cli_prod_run_with_an_unpinned_engine_costs_nothing(
+    tmp_path, monkeypatch, capsys, green_history, model, effort, missing
+):
+    import myopenfund_agents.engines.claude_code_engine as claude_code
+
+    def no_call(*args, **kw):
+        raise AssertionError("claude was started")
+
+    monkeypatch.setattr(claude_code.subprocess, "run", no_call)
+    nights = tmp_path / "nights"
+    save(_known_problem_night(green_history), nights)
+    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("MOF_AGENTS_ENGINE", "claude-code")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "fake")
+    for var, value in (("MOF_AGENTS_MODEL", model), ("MOF_AGENTS_EFFORT", effort)):
+        if value is None:
+            monkeypatch.delenv(var, raising=False)
+        else:
+            monkeypatch.setenv(var, value)
+    code = cli.main(["bench-run", "--profile", "prod", "--nights", str(nights), "--results", str(tmp_path / "r")])
+    assert code == 2 and missing in capsys.readouterr().err
+    assert not (tmp_path / "r").exists()

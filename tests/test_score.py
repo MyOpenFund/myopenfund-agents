@@ -324,3 +324,10 @@ def test_load_thresholds_strict(tmp_path, text, message):
         load_thresholds(p, "x")
     with pytest.raises(ValueError, match="unknown threshold profile"):
         load_thresholds(p, "nope")
+
+
+def test_reported_cache_token_classes():
+    s = score(make_night(), ok(input_tokens=100, cache_read_tokens=80, cache_write_tokens=5), ok(input_tokens=50))
+    r = reported([s])
+    assert r["cache read tokens"] == {"total": 80, "known": 1, "attempts": 2}
+    assert r["cache write tokens"] == {"total": 5, "known": 1, "attempts": 2}

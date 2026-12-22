@@ -24,7 +24,14 @@ SECONDS_MEAN = "seconds (mean)"
 SECONDS_WORST = "seconds (worst)"
 INPUT_TOKENS = "input tokens"
 OUTPUT_TOKENS = "output tokens"
-TOKEN_FIGURES = {INPUT_TOKENS: "input_tokens", OUTPUT_TOKENS: "output_tokens"}
+CACHE_READ_TOKENS = "cache read tokens"  # parts of the input tokens, kept apart
+CACHE_WRITE_TOKENS = "cache write tokens"
+TOKEN_FIGURES = {
+    INPUT_TOKENS: "input_tokens",
+    OUTPUT_TOKENS: "output_tokens",
+    CACHE_READ_TOKENS: "cache_read_tokens",
+    CACHE_WRITE_TOKENS: "cache_write_tokens",
+}
 RATIO_CRITERIA = frozenset({DETECTOR_EXACT, EXPLAINED, VALID_OUTPUT, QUOTES_EXACT, AGREEMENT_MEAN, AGREEMENT_WORST})
 SECONDS_CRITERIA = frozenset({SLOWEST_NIGHT, SECONDS_MEAN, SECONDS_WORST})
 
@@ -63,6 +70,8 @@ class Attempt:
     error: str | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    cache_read_tokens: int | None = None  # parts of input_tokens
+    cache_write_tokens: int | None = None
     model: str | None = None  # the model that answered, as the engine reports it
 
     def keys(self) -> list[tuple[str, str]]:

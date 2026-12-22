@@ -8,7 +8,8 @@ engine is chosen **by environment only**; nothing in the code or the bench picks
 | Variable | Meaning |
 |---|---|
 | `MOF_AGENTS_ENGINE` | `pydantic-ai` (default) or `claude-code` |
-| `MOF_AGENTS_MODEL` | model name (required for `pydantic-ai`; optional for `claude-code`) |
+| `MOF_AGENTS_MODEL` | model name (required for `pydantic-ai`; optional for `claude-code`, required for a `prod` bench) |
+| `MOF_AGENTS_EFFORT` | `claude-code` only: `low`, `medium`, `high`, `xhigh` or `max`, passed as `--effort`; unset, the CLI uses the model's default (required for a `prod` bench); refused with `pydantic-ai` |
 | `MOF_AGENTS_BASE_URL` | OpenAI-compatible endpoint (`pydantic-ai` only) |
 | `MOF_AGENTS_API_KEY` | key for that endpoint (`pydantic-ai` with `MOF_AGENTS_BASE_URL` only) |
 | `MOF_AGENTS_ALLOW_PAID_API` | `true` to accept a `pydantic-ai` model string without `MOF_AGENTS_BASE_URL` (billed to a provider key) |
@@ -52,7 +53,8 @@ installed alongside. Every call is billed to your key.
 export MOF_AGENTS_ENGINE=claude-code
 export CLAUDE_CODE_OAUTH_TOKEN=<token from `claude setup-token`>
 unset ANTHROPIC_API_KEY
-# optional: export MOF_AGENTS_MODEL=<model alias>
+# optional: export MOF_AGENTS_MODEL=<model id or alias>
+# optional: export MOF_AGENTS_EFFORT=<low|medium|high|xhigh|max>
 ```
 
 The engine runs the `claude` CLI with no tools, no MCP server, no skill or slash command
@@ -79,7 +81,12 @@ and CA settings (`HTTP(S)_PROXY`, `NO_PROXY`, `ALL_PROXY` in either case, `NODE_
 `TMP`); no other variable (MCP or GitHub token, cloud credentials) reaches it. So beyond the variables above, any
 other billing or endpoint variable set in the environment (another provider switch, `ANTHROPIC_BASE_URL`) is cut
 too. The child always gets `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, `DISABLE_AUTOUPDATER` and
-`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` set to `1`. Reports name the model that answered, also when none is configured.
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` set to `1`. Reports name the model that answered, also when none is configured. Unset, `MOF_AGENTS_EFFORT` leaves the
+effort to the CLI's default for the model, which no report can name; set it to measure or run a known effort.
+A refusal (the CLI reports `stop_reason` `refusal`) fails the call at once, without retry: the same input to the
+same model would be declined again. The error says `refused` (with the refusal category when the CLI gives one),
+never "not valid JSON", and the alert goes out unexplained. The token counts keep the cache classes apart: input
+tokens count every prompt token, and the cache read and cache write tokens are reported as parts of them.
 
 > A subscription is for your **own, individual use**: run this engine on your own machine for your own
 > instance only. Do not share a token, put it in CI, or serve other people with it; use an API key for that.
@@ -248,8 +255,8 @@ mof-agents bench-run --profile local [--repeat 3] [--only 2026-11-20,2026-11-21]
   [--corpus-repos corpus-repos.json]
 ```
 
-It prints one line per verdict and per reported figure, then writes `<UTC stamp>-<engine>-<model>.json` and `.md`
-into `--results` and prints the Markdown path. At least one selected night must have a detected finding: otherwise
+It prints one line per verdict and per reported figure, then writes `<UTC stamp>-<engine>-<model>[-<effort>].json` and
+`.md` into `--results` and prints the Markdown path; the Markdown names the effort, or says it was not set. At least one selected night must have a detected finding: otherwise
 there is nothing to explain, no model is called and the run stops with exit code 2.
 
 | Criterion | What it counts | Threshold |
@@ -272,10 +279,12 @@ The model criteria run over **every** attempt of every night with at least one d
 Reported without a threshold: fallback nights, numbers in a diagnosis that neither the summary nor the evidence lines show,
 `likely_cause` agreement per finding over the repeats (mean and worst; an attempt that gave no explanation for the
 finding agrees with no other attempt, so a finding never explained is at 0%; `-` with a single attempt), mean and
-worst seconds, and the tokens the engine reports (`partial (n of m attempts)` when some are unknown, `-` when all are).
+worst seconds, and the tokens the engine reports: input (every class), output, and the cache read and cache write
+parts of the input (`partial (n of m attempts)` when some are unknown, `-` when all are).
 A threshold file with an unknown or missing key is refused.
 
-The JSON report records how it was produced (`repeat`, every A1 setting, the threshold profile values) and, for each
+The JSON report records how it was produced (`repeat`, the effort asked for, `null` when none was set, every A1
+setting, the threshold profile values) and, for each
 night and attempt: the detector's findings (title, evidence, other flags) and actions, the engine error, each kept
 explanation (diagnosis, likely cause, severity, quotes: kept so diagnoses can be graded later), why the other
 explanations were dropped (`false quote`, `no quote`, `empty`, `withheld`, `markup`), a sanitised copy of each dropped one with
@@ -289,7 +298,10 @@ is dropped, its copy keeping the marker; such an observation is dropped entirely
 `bench/thresholds.toml` holds two threshold profiles, chosen with `--profile`:
 
 - `prod`: the bar for the engine that will run A1 every night. Every finding explained, every output valid, every
-  quote exact, no fallback night; no time limit.
+  quote exact, no fallback night; no time limit. A `prod` run must say what it qualifies: it stops with exit code 2,
+  before any model call, unless `MOF_AGENTS_MODEL` names a model (not the account default) and, for `claude-code`,
+  `MOF_AGENTS_EFFORT` is set. The nightly job then runs with the same two values, so a model or effort change on
+  the account side never reaches it unmeasured. Prefer a full model id to an alias, which moves with new releases.
 - `local`: the bar for a free local model on modest hardware. At least 90% of findings explained, 90% of outputs
   valid and 95% of quotes exact, and at most 600 s per night; fallback nights are only reported.
 
@@ -305,5 +317,5 @@ Configuration errors:
 
 - `bench-capture`: missing environment variable, deny-list unset or empty (without `--no-denylist`), unreadable
   deny-list or bad argument.
-- `bench-run`: engine misconfigured, unreadable deny-list, bad thresholds or argument, unreadable night, unknown
+- `bench-run`: engine misconfigured, `prod` profile without a pinned model or effort, unreadable deny-list, bad thresholds or argument, unreadable night, unknown
   `--only` id, no night selected, no detected finding in the selected nights.

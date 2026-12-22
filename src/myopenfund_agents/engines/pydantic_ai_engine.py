@@ -36,6 +36,7 @@ def build_model(model: str, base_url: str | None, api_key: str | None) -> Model 
 
 class PydanticAIEngine:
     name = "pydantic-ai"
+    effort = None  # no effort setting: MOF_AGENTS_EFFORT is refused for this engine
 
     def __init__(self, model: Model | str, settings: A1Settings, model_label: str | None = None) -> None:
         self.model = model_label or (model if isinstance(model, str) else model.model_name)
@@ -86,4 +87,6 @@ class PydanticAIEngine:
             usage.input_tokens or None,
             usage.output_tokens or None,
             explanations=result.output,
+            cache_read_tokens=getattr(usage, "cache_read_tokens", 0) or None,
+            cache_write_tokens=getattr(usage, "cache_write_tokens", 0) or None,
         )

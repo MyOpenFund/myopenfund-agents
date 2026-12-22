@@ -1023,3 +1023,62 @@ def test_claude_foundry_refused_and_base_url_cut(monkeypatch, home):
     monkeypatch.setattr(subprocess, "run", fake)
     ClaudeCodeEngine(A1Settings(), env={**ENV, "HOME": str(home), "ANTHROPIC_BASE_URL": "http://gw"}).explain(PROMPT, IDS)
     assert "ANTHROPIC_BASE_URL" not in fake.kwargs["env"]
+
+
+# --- harness audit follow-ups (TASK-17) --------------------------------------------------------------------
+
+
+def test_effort_is_passed_and_reported():
+    runner = FakeRunner((0, envelope(structured_output=EXPLAINED)))
+    eng = engine(runner, effort="high")
+    cmd = eng.explain_command()
+    assert cmd[cmd.index("--effort") + 1] == "high"
+    assert eng.effort == "high"
+    assert eng.explain(PROMPT, IDS).effort == "high"
+    assert "--effort" not in engine(FakeRunner()).explain_command()
+    assert engine(FakeRunner()).effort is None
+
+
+def test_unknown_effort_is_refused():
+    with pytest.raises(EngineError, match="MOF_AGENTS_EFFORT"):
+        engine(FakeRunner(), effort="turbo")
+
+
+def test_factory_reads_effort():
+    built = engine_from_env(A1Settings(), {"MOF_AGENTS_ENGINE": "claude-code", "MOF_AGENTS_EFFORT": "low", **ENV})
+    assert built.effort == "low"
+    assert engine_from_env(A1Settings(), {"MOF_AGENTS_ENGINE": "claude-code", **ENV}).effort is None
+
+
+def test_refusal_fails_fast_and_says_so():
+    raw = envelope(result="", stop_reason="refusal", stop_details={"category": "general_harms"})
+    runner = FakeRunner((0, raw), (0, envelope(structured_output=EXPLAINED)))
+    with pytest.raises(EngineError, match="refused") as info:
+        engine(runner).explain(PROMPT, IDS)
+    assert len(runner.calls) == 1  # the same input to the same model would be refused again
+    assert "general_harms" in str(info.value) and "not valid JSON" not in str(info.value)
+
+
+@pytest.mark.parametrize("category", ["x <script>", "y" * 41, "caté_gorie", 7, ""])
+def test_refusal_category_is_quoted_only_when_it_is_a_plain_name(category):
+    raw = envelope(result="", stop_reason="refusal", stop_details={"category": category})
+    with pytest.raises(EngineError, match="refused") as info:
+        engine(FakeRunner((0, raw))).explain(PROMPT, IDS)
+    assert "category" not in str(info.value)
+
+
+def test_refusal_wins_over_is_error():
+    raw = envelope(result="declined", is_error=True, stop_reason="refusal")
+    with pytest.raises(EngineError, match="refused"):
+        engine(FakeRunner((0, raw))).explain(PROMPT, IDS)
+
+
+def test_cache_token_classes_are_kept_apart():
+    usage = {"input_tokens": 3, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 7, "output_tokens": 9}
+    runner = FakeRunner(
+        (0, envelope(structured_output=UNKNOWN_ID, usage=usage)), (0, envelope(structured_output=EXPLAINED, usage=usage))
+    )
+    result = engine(runner).explain(PROMPT, IDS)
+    assert (result.input_tokens, result.cache_read_tokens, result.cache_write_tokens) == (220, 200, 14)
+    bare = engine(FakeRunner((0, envelope(structured_output=EXPLAINED, usage={"input_tokens": 3})))).explain(PROMPT, IDS)
+    assert (bare.cache_read_tokens, bare.cache_write_tokens) == (None, None)

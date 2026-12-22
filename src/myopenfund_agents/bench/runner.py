@@ -30,6 +30,7 @@ from myopenfund_agents.core.detector import Detected, detect
 from myopenfund_agents.core.summary import build_summary
 from myopenfund_agents.core.triage import Triage, triage
 from myopenfund_agents.engines.base import Engine
+from myopenfund_agents.engines.claude_code_engine import DEFAULT_MODEL, EFFORT_VAR, ClaudeCodeEngine
 from myopenfund_agents.sanitise import DenyList, check_tree, redact_paths, withheld
 from myopenfund_agents.settings import A1Settings
 
@@ -68,6 +69,7 @@ def _attempt(t: Triage, elapsed: float) -> Attempt:
     if r is not None:
         out.retries, out.model = r.retries, r.model
         out.input_tokens, out.output_tokens = r.input_tokens, r.output_tokens
+        out.cache_read_tokens, out.cache_write_tokens = r.cache_read_tokens, r.cache_write_tokens
     if checked is not None:
         out.explanations = [e.model_dump(mode="json") for e in checked.kept.values()]
         out.dropped = dict(checked.dropped)
@@ -116,6 +118,25 @@ def _withhold_texts(nights: list[dict[str, Any]], deny: DenyList) -> None:
             attempt["error"] = withheld(attempt["error"], deny)
 
 
+PINNED_PROFILES = frozenset({"prod"})  # profiles that qualify the nightly engine: model and effort must be named
+
+
+def effort_of(engine: Engine) -> str | None:
+    return getattr(engine, "effort", None)
+
+
+def pin_error(engine: Engine, profile: str) -> str | None:
+    """Why a run of `profile` would not say which model (and, for claude-code, which effort) it measured: the
+    `prod` profile qualifies the nightly configuration, which must then set the same values."""
+    if profile not in PINNED_PROFILES:
+        return None
+    if not engine.model or engine.model == DEFAULT_MODEL:
+        return f"profile {profile}: set MOF_AGENTS_MODEL, preferably to a full model id (defaults and aliases move)"
+    if engine.name == ClaudeCodeEngine.name and effort_of(engine) is None:
+        return f"profile {profile}: set {EFFORT_VAR} (the CLI default effort depends on the model and version)"
+    return None
+
+
 def run_bench(
     nights: list[Night],
     engine: Engine,
@@ -124,8 +145,12 @@ def run_bench(
     thresholds: dict[str, Any],
     corpus_repos: Mapping[str, str] | None = None,
     deny: DenyList | None = None,
+    profile: str | None = None,
 ) -> tuple[list[NightScore], list[Verdict]]:
-    # Checked before any model call: a run that cannot be scored must cost nothing.
+    # Checked before any model call: a run that cannot be scored, or would not name what it measured, costs nothing.
+    problem = pin_error(engine, profile) if profile is not None else None
+    if problem:
+        raise BenchConfigError(problem)
     if not any(detect(build_summary(n.inputs, settings), settings) for n in nights):
         raise BenchConfigError(NO_FINDING)
     scores = [run_night(n, engine, settings, repeat, corpus_repos, deny) for n in nights]
@@ -266,6 +291,7 @@ def _markdown(payload: dict[str, Any], scores: list[NightScore], verdict_list: l
         "",
         f"Run at {payload['stamp']}. Profile `{payload['profile']}`, repeat {payload['repeat']}.",
         f"Model that answered: {', '.join(payload['models_used']) or '-'}.",
+        f"Effort: {payload['effort']}." if payload["effort"] else "Effort: not set (the engine's default).",
         "",
         "| Criterion | Value | Threshold | Pass |",
         "|---|---|---|---|",
@@ -303,9 +329,10 @@ def write_report(
     settings: A1Settings,
     thresholds: Mapping[str, Any],
 ) -> Path:
-    """Write `<stamp>-<engine>-<model>.{json,md}` into out_dir; return the Markdown path.
+    """Write `<stamp>-<engine>-<model>[-<effort>].{json,md}` into out_dir; return the Markdown path.
 
-    The payload records how it was produced: ``repeat``, every A1 setting and the threshold profile values.
+    The payload records how it was produced: ``repeat``, the effort asked for (None: the engine's default), every A1
+    setting and the threshold profile values.
 
     The payload must pass the sanitiser first: results are meant to be committed to a public repository.
     ``deny`` defaults to the deny-list named by ``MOF_AGENTS_DENYLIST`` (unset or empty: built-in checks only).
@@ -319,6 +346,7 @@ def write_report(
         "engine": engine.name,
         "model": engine.model,
         "models_used": sorted({a.model for s in scores for a in s.attempts if a.model}),
+        "effort": effort_of(engine),
         "profile": profile,
         "stamp": now.isoformat(timespec="seconds"),
         "repeat": repeat,
@@ -334,6 +362,8 @@ def write_report(
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     base = f"{now.strftime('%Y%m%dT%H%M%SZ')}-{_safe_name(engine.name)}-{_safe_name(engine.model)}"
+    if payload["effort"]:
+        base += f"-{_safe_name(payload['effort'])}"
     (out_dir / f"{base}.json").write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     md = out_dir / f"{base}.md"
     md.write_text(_markdown(payload, scores, verdict_list), encoding="utf-8")

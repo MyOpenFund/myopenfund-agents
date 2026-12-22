@@ -9,7 +9,7 @@ from pathlib import Path
 
 from myopenfund_agents.bench.capture import CaptureError, capture_night, mcp_caller
 from myopenfund_agents.bench.fixtures import Expected, Meta, Night, load, save
-from myopenfund_agents.bench.runner import fmt, mismatch_lines, run_bench, verdict_texts, write_report
+from myopenfund_agents.bench.runner import fmt, mismatch_lines, pin_error, run_bench, verdict_texts, write_report
 from myopenfund_agents.bench.score import BenchConfigError, load_thresholds, reported
 from myopenfund_agents.bench.traps import load_traps
 from myopenfund_agents.engines.base import EngineError
@@ -158,6 +158,9 @@ def _run(args: argparse.Namespace) -> int:
             ):
                 raise ValueError(f"{args.corpus_repos}: expected a JSON object of corpus -> repository")
         nights = _load_nights(args.nights)
+        problem = pin_error(engine, args.profile)
+        if problem:
+            raise ValueError(problem)
     except (EngineError, ValueError, OSError) as exc:
         _err(str(exc))
         return EXIT_CONFIG

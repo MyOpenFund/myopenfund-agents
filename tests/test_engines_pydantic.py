@@ -363,3 +363,21 @@ def test_factory_accepts_a_hosted_model_string_with_opt_in(flag):
 def test_factory_refuses_a_bad_opt_in_value():
     with pytest.raises(EngineError, match="MOF_AGENTS_ALLOW_PAID_API"):
         engine_from_env(A1Settings(), {"MOF_AGENTS_MODEL": "test", "MOF_AGENTS_ALLOW_PAID_API": "maybe"})
+
+
+def test_pydantic_ai_reports_cache_token_classes():
+    from pydantic_ai.usage import RequestUsage
+
+    def fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        usage = RequestUsage(input_tokens=120, cache_read_tokens=100, cache_write_tokens=7, output_tokens=5)
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, EXPLAINED)], usage=usage)
+
+    result = PydanticAIEngine(FunctionModel(fn, model_name="m"), A1Settings()).explain("P", IDS)
+    assert (result.input_tokens, result.cache_read_tokens, result.cache_write_tokens) == (120, 100, 7)
+    assert result.effort is None
+
+
+def test_effort_is_refused_for_pydantic_ai():
+    env = {"MOF_AGENTS_MODEL": "qwen3:8b", "MOF_AGENTS_BASE_URL": "http://x/v1", "MOF_AGENTS_EFFORT": "high"}
+    with pytest.raises(EngineError, match="MOF_AGENTS_EFFORT"):
+        engine_from_env(A1Settings(), env)
