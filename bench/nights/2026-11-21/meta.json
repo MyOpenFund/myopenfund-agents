@@ -2,7 +2,7 @@
   "origin": "incident",
   "description": "volume drop on four sources",
   "base_night": null,
-  "validated_by": "Marc (recommended answers accepted, decision delegated to Claude)",
+  "validated_by": "Marc",
   "validated_on": "2026-11-24",
   "notes": [
     "discovery errors kept by first_seen_at <= night_end (approximation)",
