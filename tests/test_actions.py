@@ -7,6 +7,7 @@ from myopenfund_agents.core.actions import (
     Kind,
     fingerprint,
     group_outages,
+    outage,
     plan_actions,
 )
 from myopenfund_agents.core.findings import Category, Finding, Findings, Severity
@@ -159,6 +160,14 @@ def test_open_issue_in_another_repo_is_not_commented():
         assert [(a.kind, a.repo, a.issue_number) for a in acts] == [(Kind.COMMENT, "central-bank-corpus", 7)]
 
 
+def test_outage_evidence_is_cut_between_two_source_codes():
+    full = [f"bank-{i:02d}" for i in range(54)]  # 493 characters with "sources: "
+    assert outage([*full, "abcde"]).evidence == [f"sources: {', '.join(full)}, abcde"]  # exactly 500
+    assert outage([*full, "abcdef"]).evidence == [f"sources: {', '.join(full)}"]
+    assert outage([*full, "abcde", "f"]).evidence == [f"sources: {', '.join(full)}, abcde"]
+    assert outage(["a" * 600, "b"]).evidence == ["sources: "]
+
+
 def test_summary_issue_in_another_repo_is_not_commented():
     fs = Findings(findings=[_f(f"s{i}", cat) for i, cat in enumerate(list(Category)[:6])])
     spoof = OpenIssue(fingerprint="a1:d:*:summary", number=1, repo="someone/else")
@@ -237,6 +246,12 @@ def test_issue_trust_edges():
     assert trust.accepts(issue)  # logins and labels compare without case on GitHub
     assert not trust.accepts(issue.model_copy(update={"author": "mybot"}))  # the exact login the API returns
     assert not IssueTrust(authors=frozenset({"m"}), label="a1").accepts(issue)
+
+
+def test_issue_trust_refuses_an_empty_author_set():
+    """It would accept no issue without a word: every finding a new issue, every night."""
+    with pytest.raises(ValueError, match="authors is empty.*trust=None"):
+        IssueTrust(authors=frozenset(), label="a1")
 
 
 @pytest.mark.parametrize(

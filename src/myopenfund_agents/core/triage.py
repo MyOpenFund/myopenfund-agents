@@ -1,7 +1,8 @@
 """One night, end to end: the code detects and plans, the model only words what the code decided.
 
 `Triage.findings` and `Triage.actions` are publishable (see `core.publish`): no infrastructure detail, no live
-GitHub markup. The engine sees only withheld texts too. `Triage.detected`, `summary` and `result` are raw.
+GitHub markup. The engine sees only withheld texts too. `Triage.detected`, `summary` and `result` are raw, except that
+a line of `detected` which a cut left with a part of an infra detail is withheld there already.
 
 An alert never waits for the model: the actions are planned from the detected findings before the engine is
 called, and any failure of the model leaves them as they are (spec sections 2 and 4).
@@ -17,7 +18,7 @@ from myopenfund_agents.core.explanations import WITHHELD, Checked, apply, check,
 from myopenfund_agents.core.findings import Finding, Findings
 from myopenfund_agents.core.inputs import NightInputs
 from myopenfund_agents.core.prompt import explain_prompt
-from myopenfund_agents.core.publish import infra_reasons, publishable, withhold_finding, withhold_lines
+from myopenfund_agents.core.publish import infra_reasons, publishable, withhold, withhold_finding, withhold_lines
 from myopenfund_agents.core.summary import NightSummary, build_summary
 from myopenfund_agents.engines.base import Engine, EngineResult
 from myopenfund_agents.sanitise import DenyList, error_text
@@ -104,6 +105,24 @@ def _reworded(base: list[Action], explained: list[Action]) -> list[Action]:
     return out
 
 
+def _cut_reasons(summary: NightSummary, deny: DenyList) -> dict[str, set[str]]:
+    """What the whole text of each cut value carries, for the values that carry something: a scan after the cut misses
+    the detail the cut left half of."""
+    found = {cut: {r for t in texts for r in infra_reasons(t, deny)} for cut, texts in summary.cut_from.items()}
+    return {cut: reasons for cut, reasons in found.items() if reasons}
+
+
+def _withhold_cut(text: str, cut_reasons: Mapping[str, set[str]], deny: DenyList) -> str:
+    """The text with each line that shows one of these cut values replaced by the marker its whole text would get."""
+    lines = []
+    for line in text.split("\n"):
+        reasons = {r for cut, found in cut_reasons.items() if cut in line for r in found}
+        if reasons:
+            line = f"withheld ({', '.join(sorted(reasons.union(infra_reasons(line, deny))))})"
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def safe_code(code: str, deny: DenyList) -> str:
     """The code, or `withheld-<8 hex of its SHA-256>` when it carries an infra detail: distinct per source and stable
     across nights, so fingerprints neither merge two sources nor change, and nothing of the code is shown."""
@@ -117,7 +136,11 @@ def _safe(f: Finding, deny: DenyList) -> Finding:
     neither the engine nor a key (fingerprint, repo lookup) of the plans."""
     w = withhold_finding(f, deny)
     code = safe_code(w.source_code, deny)
-    return w if code == w.source_code else w.model_copy(update={"source_code": code})
+    if code == w.source_code:
+        return w
+    # The title starts with the code. When its scan found nothing, it was cut within the detail.
+    title = withhold(w.source_code, deny) if w.title == f.title else w.title
+    return w.model_copy(update={"source_code": code, "title": title})
 
 
 def _publishable(t: Triage, deny: DenyList) -> Triage:
@@ -140,10 +163,15 @@ def triage(
     """`trust`: whose open issues may be commented (see `plan_actions`); required."""
     summary = build_summary(inputs, settings)
     detected = detect(summary, settings)
+    cut_reasons = _cut_reasons(summary, deny)
+    if cut_reasons:
+        for i, d in enumerate(detected):
+            evidence = [_withhold_cut(e, cut_reasons, deny) for e in d.finding.evidence]
+            detected[i] = replace(d, finding=d.finding.model_copy(update={"evidence": evidence}))
     # What the engine sees and the plans are built from: every text with an infra detail withheld.
     safe = [replace(d, finding=_safe(d.finding, deny)) for d in detected]
     repo_of = {**repo_of, **{safe_code(c, deny): r for c, r in repo_of.items()}}  # a withheld code keeps its repo
-    safe_text = withhold_lines(summary.text, deny)
+    safe_text = withhold_lines(_withhold_cut(summary.text, cut_reasons, deny), deny)
     safe_findings = [d.finding for d in safe]
     base = _plan(safe_findings, inputs, repo_of, default_repo, settings, summary, trust)
     plain = Triage(detected, safe_findings, base, summary=summary)
@@ -163,7 +191,9 @@ def triage(
         actions = _reworded(base, _plan(findings, inputs, repo_of, default_repo, settings, summary, trust))
     except Exception as exc:  # noqa: BLE001 - whatever the model side does, the alert goes out
         text = error_text(exc, deny, settings.engine_error_max_chars)
-        if infra_reasons(text, deny):  # hidden from the plain scan by an invisible character
-            text = f"withheld ({', '.join(infra_reasons(text, deny))})"[: settings.engine_error_max_chars]
+        # hidden from the plain scan by an invisible character; the uncut text too, as the cut may leave half of it
+        reasons = infra_reasons(text, deny) or infra_reasons(error_text(exc, deny), deny)
+        if reasons:
+            text = f"withheld ({', '.join(reasons)})"[: settings.engine_error_max_chars]
         return _publishable(Triage(detected, safe_findings, base, None, text, result, summary), deny)
     return _publishable(Triage(detected, findings, actions, checked, None, result, summary), deny)

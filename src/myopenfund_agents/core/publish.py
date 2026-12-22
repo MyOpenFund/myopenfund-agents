@@ -6,7 +6,8 @@ limits. Neutralising inserts U+2060 WORD JOINER, which GitHub renders as nothing
 reference, an autolink, a link or an HTML entity would start; `<` becomes `‹` as in the prompt, and a backtick
 becomes `ˋ` (U+02CB), so no code span or fence can hide or reshape text. Runs of tildes get joiners too (no tilde
 fence); a strikethrough may still render, which is cosmetic. Checked through GitHub's own renderer
-(`gh api markdown`, gfm mode, repo context) on 2026-12-22.
+(`gh api markdown`, gfm mode, repo context) on 2026-12-22; the forms `_www.`, `@-`, `@.`, `@\\.` and `xmpp:@/`, added
+later, with cmark-gfm, its parser.
 
 Keys: `source_code`, and the fingerprint and repo built from it, must agree with each other and with open issues,
 so they are not neutralised; `triage()` replaces a code carrying an infra detail by a stable `withheld-<hash>` key.
@@ -31,12 +32,14 @@ _SKELETON_DROPPED = frozenset({"Mn", "Me", "So", "Zs"})
 
 # Where a joiner goes: right after the character a live form starts with, when what follows would make it live.
 _BREAKS = [
-    re.compile(r"@(?=[A-Za-z0-9_])"),  # mentions, team mentions, e-mail autolinks
+    # mentions, team mentions, e-mail autolinks: there @ may be followed by . or -, by / (xmpp:) or by \ (as in \.)
+    re.compile(r"@(?=[A-Za-z0-9_./\\-])"),
     re.compile(r"#(?=[0-9])"),  # issue and pull request references, owner/repo#1 included
     re.compile(r"(?i)(?<![A-Za-z0-9])GH-(?=[0-9])"),
     re.compile(r"&(?=[#A-Za-z])"),  # HTML entities (&#64; is @)
     re.compile(r":(?=/)"),  # scheme://
-    re.compile(r"(?i)(?<![A-Za-z0-9_/.\\])www(?=\.)"),  # www. autolinks; never inside a path or a dotted name
+    # www. autolinks, also after _; never after a slash (a path), a dot (a dotted name), a letter or a digit
+    re.compile(r"(?i)(?<![A-Za-z0-9/.\\])www(?=\.)"),
     re.compile(r"\](?=[(:\[])"),  # inline, reference and full-reference links and images; link definitions
     re.compile(r"~(?=~)"),  # tilde fences, strikethrough
 ]
@@ -44,7 +47,7 @@ _BREAKS = [
 # Links and mentions, as tokens: what a model may only repeat when it was shown them. Issue references are not
 # tokens: "error #1" is ordinary prose, and `neutralise` makes a reference inert anyway.
 _PUNCT_TAIL = ".,;:!?'\")]}/"
-_TOKENS = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s<>()\[\]]+|(?i:www)\.[^\s<>()\[\]]+|@[A-Za-z0-9_][A-Za-z0-9_-]*")
+_TOKENS = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s<>()\[\]]+|(?i:www)\.[^\s<>()\[\]]+|@[.-]*[A-Za-z0-9_][A-Za-z0-9_-]*")
 _SCHEME = re.compile(r"[a-z][a-z0-9+.-]*://")
 _WWW = re.compile(r"(?<![a-z0-9.-])www\.")
 

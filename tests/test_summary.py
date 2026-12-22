@@ -273,6 +273,21 @@ def test_failed_commands_cut_in_blocks():
     assert "…" in summary.text
 
 
+def test_the_whole_text_of_every_cut_value_is_kept():
+    """For the scan of `triage`: the cut text alone may show half of an infra detail."""
+    texts = {name: name + " " + "x" * 400 for name in ("sample", "crash", "explained", "tool", "command")}
+    degraded = {"run_id": "r2", "command": texts["explained"], "outcome": "degraded", "exit_code": 3}
+    rows = [
+        src_run("aa", outcome="failed", command=texts["crash"], error_samples=[texts["sample"], "short"]),
+        src_run("bb", fetch_errors=1, **degraded),
+        src_run("cc", **degraded),  # cleared: named on the line of the run
+    ]
+    bare = RunRow(run_id="r9", tool=texts["tool"], command=texts["command"], finished_at=END, outcome="failed")
+    summary = build_summary(night(rows, runs=[bare]), SETTINGS)
+    assert summary.cut_from == {text[:299] + "…": {text} for text in texts.values()}
+    assert all(cut in summary.text for cut in summary.cut_from)
+
+
 def test_naive_timestamps_read_as_utc():
     """A hand-edited fixture without offsets must summarise, not raise TypeError on mixed datetimes."""
     from datetime import UTC

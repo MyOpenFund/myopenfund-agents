@@ -879,6 +879,20 @@ def test_run_bench_itself_withholds_with_the_given_deny_list(green_history):
     assert scores[0].attempts[0].error == "EngineError: withheld (deny_host)"
 
 
+def test_the_report_never_shows_half_of_a_detail_of_the_night(tmp_path):
+    """The report keeps the evidence of the detector, where a cut may have left half of a denied host."""
+    deny = DenyList(hosts=["nas.internal.example"])
+    n = _quiet_night()
+    sample = "x" * 283 + " nas.internal.example:5432 refused"
+    n.inputs.source_runs.append(src_run("aa", bad_content=2, error_samples=[sample]))
+    t = load_thresholds(THRESHOLDS, "local")
+    scores, verdict_list = run_bench([n], _ScriptedEngine(_answer()), A1Settings(), 1, t, None, deny)
+    engine = _ScriptedEngine(_answer())
+    report = write_report(tmp_path, engine, "local", scores, verdict_list, deny, **_rec("local"))
+    text = report.with_suffix(".json").read_text(encoding="utf-8")
+    assert "withheld (deny_host)" in text and "nas.int" not in text
+
+
 def test_cli_forwards_the_deny_list_to_the_run(tmp_path, monkeypatch, green_history):
     save(_known_problem_night(green_history), tmp_path / "nights")
     deny = tmp_path / "deny.toml"

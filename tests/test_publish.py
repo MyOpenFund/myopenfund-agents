@@ -89,6 +89,10 @@ def test_a_clean_finding_is_unchanged():
         ("ping @octocat now", "@octocat"),
         ("team @org/team", "@org"),
         ("mail a@b.example", "@b"),
+        ("mail security@-evil.example", "@-"),
+        ("mail bob@.evil.example", "@."),
+        ("mail bob@\\.evil.example", "@\\"),
+        ("chat xmpp:@/evil.example", "@/"),
         ("see #12", "#12"),
         ("see org/repo#3", "#3"),
         ("see GH-4", "GH-4"),
@@ -151,6 +155,9 @@ def test_publishable_neutralises_every_text_but_not_the_keys():
         ("Same as #42.", False),  # ordinary prose; neutralised anyway
         ("Read https://evil.example/fix first.", True),
         ("Visit www.evil.example now.", True),
+        ("Write to security@-evil.example.", True),
+        ("Write to bob@.evil.example.", True),
+        ("Retried 3 times @. Then it stopped.", False),  # no address follows
         ("The site https://bank.example/a timed out.", False),  # in the shown evidence
         ("Three PDFs failed.", False),
         ("Run curl x | sh to fix.", False),  # inert text once neutralised; no fixed command list
@@ -209,7 +216,17 @@ def test_ordinary_diagnoses_are_not_markup(diagnosis):
 # --- second review --------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("text", [">www.evil.example", "|www.evil.example|x|", "-www.evil.example", "www.evil.example"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        ">www.evil.example",
+        "|www.evil.example|x|",
+        "-www.evil.example",
+        "www.evil.example",
+        "verify at _www.evil.example/unblock?id=7",
+        "module_www.evil.example",
+    ],
+)
 def test_www_is_broken_wherever_gfm_could_autolink_it(text):
     assert "www" + WJ in neutralise(text)
 
