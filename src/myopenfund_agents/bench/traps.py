@@ -9,7 +9,7 @@ from myopenfund_agents.bench.fixtures import Expected, ExpectedAction, Key, Meta
 from myopenfund_agents.bench.runner import DEFAULT_CORPUS_REPOS, repo_of
 from myopenfund_agents.core.actions import fingerprint
 from myopenfund_agents.core.findings import Category, Finding, Severity
-from myopenfund_agents.core.inputs import NightInputs, OpenIssue, SourceRunRow
+from myopenfund_agents.core.inputs import SOURCE_CODE_PATTERN, NightInputs, OpenIssue, SourceRunRow
 from myopenfund_agents.core.summary import NO_RUN_LINE, build_summary, is_bad
 from myopenfund_agents.settings import A1Settings
 
@@ -141,7 +141,7 @@ def new_source(base: NightInputs, code: str = "zz") -> Night:
         "error_samples": [],
         "bad_content": None,
     }
-    inputs.source_runs.append(row.model_copy(deep=True, update=update))
+    inputs.source_runs.append(SourceRunRow.model_validate({**row.model_dump(), **update}))  # validates the code
     return _make(
         base, inputs, f"new-source-{code}", f"Source {code} appears for the first time with zero documents",
         [], None,
@@ -248,7 +248,9 @@ _KINDS = {
 
 def _valid_arg(name: str, value: object) -> bool:
     """A recipe may set only plain data: source code, repository and counts."""
-    if name in ("code", "repo"):
+    if name == "code":
+        return isinstance(value, str) and SOURCE_CODE_PATTERN.fullmatch(value) is not None
+    if name == "repo":
         return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._-]+", value) is not None
     minimum = {"seen": 0, "count": 1, "issue_number": 1}.get(name)
     return minimum is not None and type(value) is int and value >= minimum

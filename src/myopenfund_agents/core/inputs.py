@@ -1,9 +1,14 @@
 """Night inputs: typed rows read from the vault MCP. New vault columns never break A1."""
 
+import re
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, field_validator
+
+# A source code is a key (fingerprints, repo routing, issue titles): plain lowercase ASCII only (Marc, 2026-12-22).
+# Anything else refuses the whole night rather than reach a prompt or a public issue.
+SOURCE_CODE_PATTERN = re.compile(r"[a-z0-9._-]+")
 
 
 def _naive_as_utc(dt: datetime) -> datetime:
@@ -14,8 +19,18 @@ def _naive_as_utc(dt: datetime) -> datetime:
 UtcDatetime = Annotated[datetime, AfterValidator(_naive_as_utc)]
 
 
+def _plain_code(code: str) -> str:
+    if not SOURCE_CODE_PATTERN.fullmatch(code):
+        raise ValueError("source_code must match [a-z0-9._-]+")  # never echo the value: it may carry a detail
+    return code
+
+
+SourceCode = Annotated[str, AfterValidator(_plain_code)]
+
+
 class _Row(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    # hide_input_in_errors: a refused value (a source code, an error sample) may carry an infra detail
+    model_config = ConfigDict(extra="allow", hide_input_in_errors=True, validate_assignment=True)
 
 
 class RunRow(_Row):
@@ -35,7 +50,7 @@ class SourceRunRow(_Row):
     tool: str
     command: str
     corpus: str | None = None
-    source_code: str
+    source_code: SourceCode
     started_at: UtcDatetime | None = None
     finished_at: UtcDatetime | None = None
     outcome: str | None = None
@@ -57,7 +72,7 @@ class SourceRunRow(_Row):
 class DiscoveryError(_Row):
     fingerprint: str
     corpus: str | None = None
-    source_code: str | None = None
+    source_code: SourceCode | None = None
     doc_type: str | None = None
     error_class: str | None = None
     error: str | None = None
@@ -67,7 +82,7 @@ class DiscoveryError(_Row):
 
 class CadenceRow(_Row):
     corpus: str | None = None
-    source_code: str
+    source_code: SourceCode
     doc_type: str | None = None
     days_late: float | None = None
     cadence_status: str | None = None
@@ -83,6 +98,8 @@ class OpenIssue(BaseModel):
 
 
 class NightInputs(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)  # the error is reported by the outer model
+
     night_id: str
     night_start: UtcDatetime
     night_end: UtcDatetime

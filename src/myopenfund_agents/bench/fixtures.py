@@ -11,7 +11,8 @@ from myopenfund_agents.core.inputs import NightInputs
 
 
 class _Model(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    # the outermost model's config decides: a refused input value must not be echoed from here either
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
 
 class Key(_Model):

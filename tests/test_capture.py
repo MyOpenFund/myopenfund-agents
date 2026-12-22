@@ -417,3 +417,15 @@ def test_source_runs_still_full_after_until_is_refused():
     rows = [_sr("aa", END - timedelta(minutes=i), run_id=f"s{i}") for i in range(PAGE + 1)]
     with pytest.raises(CaptureError, match="history incomplete"):
         _capture(UntilCall([], rows), sources=["aa"])
+
+
+@pytest.mark.parametrize("bad", ["US", "a b", "nas 10.0.0.1"])
+def test_a_source_code_outside_the_charset_is_refused_before_any_call(bad):
+    call = FakeCall({})
+    with pytest.raises(CaptureError, match=r"\[a-z0-9\._-\]") as info:
+        _capture(call, sources=["aa", bad])
+    assert bad not in str(info.value) and call.calls == []
+    listed = FakeCall({("vault_corpus_stats", None): {"groups": [{"key": "aa"}, {"key": bad}]}})
+    with pytest.raises(CaptureError, match=r"\[a-z0-9\._-\]") as info:
+        source_codes(listed, "central-bank")
+    assert bad not in str(info.value)

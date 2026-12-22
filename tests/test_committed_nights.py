@@ -1,5 +1,6 @@
 """Every committed bench night is clean and its expected answer is consistent with the pipeline."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -81,3 +82,11 @@ def test_validation_rule_on_synthetic_nights():
     validated = pending.model_copy(update={"meta": pending.meta.model_copy(update={"validated_by": "Marc"})})
     assert _validated_or_trap(validated)
     assert _validated_or_trap(traps.new_source(base))
+
+
+@pytest.mark.parametrize("night", NIGHTS, ids=IDS)
+def test_validation_names_a_person_only(night: Night) -> None:
+    """D8 (Marc, 2026-12-22): the public file names who validated, nothing about an agent or a delegation."""
+    if night.meta.origin == "trap":
+        return
+    assert re.fullmatch(r"[A-Z][a-z]+(?: [A-Z][a-z]+)*", night.meta.validated_by or ""), night.meta.validated_by

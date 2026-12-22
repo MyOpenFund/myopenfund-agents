@@ -9,13 +9,20 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
 
-from myopenfund_agents.core.inputs import CadenceRow, DiscoveryError, NightInputs, RunRow, SourceRunRow
+from myopenfund_agents.core.inputs import (
+    SOURCE_CODE_PATTERN,
+    CadenceRow,
+    DiscoveryError,
+    NightInputs,
+    RunRow,
+    SourceRunRow,
+)
 from myopenfund_agents.sanitise import DenyList, check_tree, redact_paths
 
 CallTool = Callable[[str, dict], dict]
@@ -99,7 +106,15 @@ def source_codes(call: CallTool, corpus: str) -> list[str]:
                 break
     if not codes:
         raise CaptureError(f"no source code found for corpus {corpus!r}")
+    _check_codes(codes)
     return sorted(codes)
+
+
+def _check_codes(codes: Iterable[str]) -> None:
+    """Refuse a code outside the input charset before any further call; never echo it (it may carry a detail)."""
+    bad = sum(1 for c in codes if not SOURCE_CODE_PATTERN.fullmatch(c))
+    if bad:
+        raise CaptureError(f"{bad} source code(s) outside [a-z0-9._-]+ refused")
 
 
 def capture_night(
@@ -118,6 +133,7 @@ def capture_night(
     since = night_start - timedelta(days=window_nights)
     now = _aware(now) if now is not None else datetime.now(UTC)
     codes = list(sources) if sources is not None else source_codes(call, corpus)
+    _check_codes(codes)
 
     tonight: list[SourceRunRow] = []
     history: list[SourceRunRow] = []
