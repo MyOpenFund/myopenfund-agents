@@ -9,6 +9,7 @@ engine is chosen **by environment only**; nothing in the code or the bench picks
 |---|---|
 | `MOF_AGENTS_ENGINE` | `pydantic-ai` (default) or `claude-code` |
 | `MOF_AGENTS_MODEL` | model name (required for `pydantic-ai`; optional for `claude-code`, required for a `prod` bench) |
+| `MOF_AGENTS_OUTPUT_MODE` | `pydantic-ai` only: how the model returns its answer, `tool` (a tool call, default), `native` (the endpoint's JSON-schema response format) or `prompted` (JSON asked for in the prompt, read from the text); try `native` or `prompted` for a small local model that handles tool calls badly; refused with `claude-code` |
 | `MOF_AGENTS_EFFORT` | `claude-code` only: `low`, `medium`, `high`, `xhigh` or `max`, passed as `--effort`; unset, the CLI uses the model's default (required for a `prod` bench); refused with `pydantic-ai` |
 | `MOF_AGENTS_BASE_URL` | OpenAI-compatible endpoint (`pydantic-ai` only) |
 | `MOF_AGENTS_API_KEY` | key for that endpoint (`pydantic-ai` with `MOF_AGENTS_BASE_URL` only) |
@@ -138,6 +139,10 @@ constants rather than settings: `REASON_CHARS` (300, the longest slice of CLI ou
 
 ### Failures shared by several sources
 
+A run is good only when its outcome is `ok` (and its exit code 0 or unknown). Any other outcome, `degraded`,
+`failed`, an unknown word such as `error` or `timeout`, or none at all, is a failing run: a new failure word in
+the vault never reads as a quiet night.
+
 A run over several sources stamps its one outcome on each of them. When a **degraded** run (completed, exit
 3) has rows with a signal of their own (truncation, fetch error, failed document, bad content, error
 sample), only those sources are flagged `failed_run`, tonight and in the history; the others are named on
@@ -191,14 +196,26 @@ the configured engine, scored on its explanations against `bench/thresholds.toml
 ### Deny-list (`MOF_AGENTS_DENYLIST`)
 
 Bench nights and reports are committed to a public repository. Besides its built-in checks (private
-IPv4 and IPv6 addresses, credentials including `Authorization: Basic`, bearer and GitHub tokens, signed
-URLs), the sanitiser refuses the host names and local path roots of your deployment, listed in a TOML
+IPv4 and IPv6 addresses, credentials including `Authorization: Basic` and a database or cache DSN's user, bearer,
+GitHub, Anthropic and Slack tokens, Slack webhooks, AWS access keys, private-key headers, JWTs, cookies, signed URLs,
+home paths (`/home/<name>`, `/Users/<name>`, `/root`, `C:\Users\<name>`, also in `file:` and `sqlite:` URLs, with or
+without a deny-list), Tailscale and NetBird host names, email
+addresses), the sanitiser refuses the host names and local path roots of your deployment, listed in a TOML
 file named by `MOF_AGENTS_DENYLIST`:
 
 ```toml
 hosts = ["nas.example.lan"]
-path_roots = ["/srv/private/"]
+path_roots = ["/srv/private/", "/home/me/"]
+public_email_domains = ["ecb.europa.eu"]  # optional: addresses at these domains (and subdomains) are public
+public_paths = ["/home/html"]  # optional: home-level directories a site uses as URL paths (whole names)
 ```
+
+A site that uses `/home/...` in its own URL paths (the ECB does) would otherwise have every error sample naming
+such a path refused as a home path: list those directories in `public_paths`. Each entry is a whole directory
+name, `/home/<dir>` or `/Users/<dir>` (any other form is refused when the deny-list loads): `/home/html` lets
+`/home/html/index.en.html` through, never `/home/htmlx/`, nor a path that goes on to another home in the same
+word (`/home/html/../alice`). `/root` and Windows home directories are never public. Home directories are also
+caught in any case (`/users/...`) and under `/var/home` or `/export/home`.
 
 Both commands use it: `bench-capture` refuses a night that carries any listed entry, `bench-run`
 refuses or withholds report text that does. `bench-capture` **requires** it: with the variable unset, or

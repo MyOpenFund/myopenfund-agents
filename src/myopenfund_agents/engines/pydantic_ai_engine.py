@@ -4,7 +4,7 @@ import os
 import time
 
 import openai
-from pydantic_ai import Agent, RunContext
+from pydantic_ai import Agent, NativeOutput, PromptedOutput, RunContext
 from pydantic_ai.exceptions import AgentRunError, ModelRetry, UserError
 from pydantic_ai.models import Model
 from pydantic_ai.models.openai import OpenAIChatModel
@@ -27,6 +27,13 @@ ENGINE_FAILURES: tuple[type[BaseException], ...] = (
 CONSTRUCTION_FAILURES: tuple[type[BaseException], ...] = (*ENGINE_FAILURES, ImportError)
 
 
+OUTPUT_MODE_VAR = "MOF_AGENTS_OUTPUT_MODE"
+# How the model returns its answer: `tool` (a tool call, the default), `native` (the endpoint's JSON-schema response
+# format) or `prompted` (JSON asked for in the prompt, read from the text): small local models often do better
+# without tool calling.
+OUTPUT_MODES = {"tool": None, "native": NativeOutput, "prompted": PromptedOutput}
+
+
 def build_model(model: str, base_url: str | None, api_key: str | None) -> Model | str:
     """An OpenAI-compatible chat model on `base_url`, else the pydantic-ai model string (key from its env var)."""
     if base_url:
@@ -38,9 +45,18 @@ class PydanticAIEngine:
     name = "pydantic-ai"
     effort = None  # no effort setting: MOF_AGENTS_EFFORT is refused for this engine
 
-    def __init__(self, model: Model | str, settings: A1Settings, model_label: str | None = None) -> None:
+    def __init__(
+        self, model: Model | str, settings: A1Settings, model_label: str | None = None, output_mode: str = "tool"
+    ) -> None:
         self.model = model_label or (model if isinstance(model, str) else model.model_name)
-        os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")  # default only; the user may override it
+        if output_mode not in OUTPUT_MODES:
+            choices = ", ".join(OUTPUT_MODES)
+            raise EngineError(f"{self.name}: {OUTPUT_MODE_VAR} must be one of {choices}, got {output_mode!r}")
+        self.output_mode = output_mode
+        wrap = OUTPUT_MODES[output_mode]
+        # Defaults only; the user may override them. No banner, and no daily update check from a nightly job.
+        os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
+        os.environ.setdefault("PYDANTIC_AI_NO_VERSION_CHECK", "1")
         model_settings = {
             "temperature": settings.temperature,
             # `timeout`: each HTTP attempt; `request_timeout`: the whole request, SDK retries included.
@@ -51,7 +67,7 @@ class PydanticAIEngine:
             # The ids differ per call, so they travel as run dependencies: one agent serves every night.
             self._agent = Agent(
                 model,
-                output_type=Explanations,
+                output_type=Explanations if wrap is None else wrap(Explanations),
                 deps_type=frozenset[str],
                 instructions=explain_instructions(settings),
                 retries=settings.max_schema_retries,
@@ -74,11 +90,7 @@ class PydanticAIEngine:
         except ENGINE_FAILURES as exc:
             raise EngineError(f"{self.name} ({self.model}): {type(exc).__name__}: {exc}") from exc
         seconds = time.monotonic() - start
-        # A property in pydantic-ai 2.x, a method in some 1.x releases. The 2.x RunUsage is itself callable
-        # (deprecated shim), so test for the data rather than `callable`.
         usage = result.usage
-        if not hasattr(usage, "requests"):
-            usage = usage()
         return EngineResult(
             self.name,
             self.model,
@@ -87,6 +99,7 @@ class PydanticAIEngine:
             usage.input_tokens or None,
             usage.output_tokens or None,
             explanations=result.output,
+            # read softly: a model implementation may hand back a usage object without the cache classes
             cache_read_tokens=getattr(usage, "cache_read_tokens", 0) or None,
             cache_write_tokens=getattr(usage, "cache_write_tokens", 0) or None,
         )

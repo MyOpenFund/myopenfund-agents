@@ -159,17 +159,34 @@ def test_check_tree_credential_keys():
     assert check_tree({"password": "password=hunter22"}, DenyList()) == ["$.password: credential"]
 
 
-def test_linear_time_on_adversarial_input():
+def _scan_cost(text: str) -> float:
     import time
 
-    t = time.monotonic()
-    assert violations("ab" * 100_000, DenyList()) == []
-    assert violations("1:" * 100_000, DenyList()) == []
-    assert violations("1::" * 66_000, DenyList()) == []
-    assert violations("1." * 100_000, DenyList()) == []
-    assert violations("http://" + "a:" * 100_000, DenyList()) == []
-    assert violations("9" * 5000 + ".1.1.1", DenyList()) == []
-    assert time.monotonic() - t < 2
+    best = float("inf")
+    for _ in range(3):
+        t = time.perf_counter()
+        violations(text, DenyList())
+        best = min(best, time.perf_counter() - t)
+    return best
+
+
+@pytest.mark.parametrize(
+    ("make", "n"),
+    [
+        (lambda k: "ab" * k, 100_000),
+        (lambda k: "1:" * k, 100_000),
+        (lambda k: "1::" * k, 66_000),
+        (lambda k: "1." * k, 100_000),
+        (lambda k: "http://" + "a:" * k, 100_000),
+        (lambda k: "9" * k + ".1.1.1", 5000),
+    ],
+)
+def test_linear_time_on_adversarial_input(make, n):
+    """Clean, and four times the input costs about four times the time (a quadratic scan would cost sixteen): a
+    ratio, not a wall-clock limit, so a slow or loaded machine does not fail it."""
+    assert violations(make(n), DenyList()) == []
+    small, large = _scan_cost(make(n // 4)), _scan_cost(make(n))
+    assert large < 9 * small + 0.25
 
 
 def test_unsupported_types_fail_closed():
@@ -201,7 +218,7 @@ def test_round2_credentials_refused(text):
 
 
 def test_round2_credential_false_positives_pass():
-    assert violations("pwd: /home/x/project", DenyList()) == []
+    assert "credential" not in violations("pwd: /home/x/project", DenyList())  # a home path, flagged as one
     assert violations("https://user@example.org/x", DenyList()) == []
     assert check_tree({"tokenizer": "cl100k_base", "token_count": "123456"}, DenyList()) == []
 
@@ -302,3 +319,185 @@ def test_basic_authorization_false_positives_pass(text):
 
 def test_authorization_key_is_a_credential_key():
     assert check_tree({"Authorization": "Basic dXNlcjpwYXNz"}, DenyList()) == ["$.Authorization: credential"]
+
+
+# --- deep review I7: the patterns the first sanitiser missed ---
+
+
+@pytest.mark.parametrize(
+    ("text", "reason"),
+    [
+        ("key " + "AKIA" + "IOSFODNN7EXAMPLE in config", "aws_key"),
+        ("temporary " + "ASIA" + "Y34FZKBOKMUTVV7A seen", "aws_key"),
+        ("-----BEGIN RSA PRIVATE KEY-----", "private_key"),
+        ("-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl", "private_key"),
+        ("-----BEGIN PRIVATE KEY-----", "private_key"),
+        ("x-api-key " + "sk-" + "ant-api03-abcdefghijklmnopqrst", "anthropic_key"),
+        ("oauth " + "sk-" + "ant-oat01-ABCDEFGHIJ_klmnop-qrst", "anthropic_key"),
+        (".".join(["eyJ" + "hbGciOiJIUzI1NiJ9", "eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0", "abcdefghijklmnop"]), "jwt"),
+        ("slack " + "xo" + "xb-" + "0" * 12 + "-" + "1" * 13 + "-" + "a" * 24, "slack_token"),
+        ("hook https://hooks." + "slack.com/services/" + "T0/B0/" + "x" * 16, "slack_token"),
+        ("Cookie: session=abc123def456", "cookie"),
+        ("set-cookie: sid=0123456789abcdef; Path=/", "cookie"),
+        ("dsn postgresql://alice@db.internal:5432/vault", "credential"),
+        ("redis://u@cache:6379", "credential"),
+        ("mongodb+srv://svc@cluster0.example.net/db", "credential"),
+        ("postgresql+psycopg://alice@db/vault", "credential"),
+        ("open /Users/alice/Library/x failed", "home_path"),
+        ("db file:///Users/alice/vault/x.pdf", "home_path"),
+        ("sqlite:////root/v.db", "home_path"),
+        ("cd /root", "home_path"),
+        (r"c:\users\alice\x", "home_path"),
+        ("Cookie: lang=en; JSESSIONID=0123456789ABCDEF", "cookie"),
+        ("Cookie: a=b", "cookie"),
+        ("""headers={'Cookie': 'sid=abcdef123456'}""", "cookie"),
+        ("ua mailto:ops.person@example.org", "email"),
+        ("From:ops.person@example.org", "email"),
+        ("dsn postgresql://alice:@db/vault", "credential"),
+        ("-----BEGIN PGP PRIVATE KEY BLOCK-----", "private_key"),
+        ("slack " + "xo" + "xe-" + "1" * 12, "slack_token"),
+        ("slack " + "xa" + "pp-" + "1-A0-" + "2" * 12, "slack_token"),
+        ("open /Users/alice/code failed", "home_path"),
+        (r"C:\Users\alice\AppData\x", "home_path"),
+        ("connect nas.tail1234.ts.net:5432", "vpn_host"),
+        ("peer nas.netbird.cloud up", "vpn_host"),
+        ("cd /root/.ssh", "home_path"),
+        ("mail ops.person@example.org about it", "email"),
+    ],
+)
+def test_wider_patterns(text, reason):
+    assert reason in violations(text, DenyList())
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "AKIA is a prefix only",
+        "BEGIN PUBLIC KEY",
+        "-----BEGIN CERTIFICATE-----",
+        "eyJ alone",
+        "a.b.c version 1.2.3",
+        "cookie policy page changed",
+        "https://www.ecb.europa.eu/home/html/index.en.html",
+        "/home/ page of the site",
+        "https://user@example.org/x",
+        "postgresql://db.internal:5432/vault",
+        "the 2026 annual report (PDF, 3.2 MB)",
+        "xoxo hugs",
+        "mailto: missing",
+        "@ecb_press on social media",
+    ],
+)
+def test_wider_patterns_leave_ordinary_text(text):
+    assert violations(text, DenyList()) == []
+
+
+def test_wider_patterns_stay_linear():
+    """Four times the input costs about four times the time (a quadratic scan would cost sixteen): a ratio, not a
+    wall-clock limit, so a loaded machine does not fail it."""
+    import time
+
+    def cost(text: str) -> float:
+        best = float("inf")
+        for _ in range(3):
+            t = time.perf_counter()
+            violations(text, DenyList())
+            best = min(best, time.perf_counter() - t)
+        return best
+
+    for unit in ("-", "eyJ", "a@", "xoxb-", "/home/", "AKIA", "postgresql:/", "a.ts", "cookie:", "-----BEGIN "):
+        small, large = cost(unit * 5_000), cost(unit * 20_000)
+        assert large < 9 * small + 0.25, unit  # the slack absorbs scheduler noise; a quadratic scan costs seconds
+
+
+def test_cookie_keys_are_credential_keys():
+    assert check_tree({"Cookie": "sid=abcdef123456"}, DenyList()) == ["$.Cookie: credential"]
+    assert "$.set-cookie: credential" in check_tree({"set-cookie": "sid=0123456789"}, DenyList())
+
+
+def test_public_email_domains_are_allowed():
+    deny = DenyList(public_email_domains=["ecb.europa.eu"])
+    assert violations("contact webmaster@ecb.europa.eu", deny) == []
+    assert violations("contact webmaster@press.ecb.europa.eu", deny) == []
+    assert violations("contact someone@notecb.europa.eu", deny) == ["email"]
+    assert violations("webmaster@ecb.europa.eu and ops@example.org", deny) == ["email"]
+    assert violations("contact webmaster@ecb.europa.eu", DenyList()) == ["email"]
+
+
+def test_public_email_domains_load_from_the_deny_list(tmp_path):
+    f = tmp_path / "deny.toml"
+    f.write_text('hosts = ["nas.lan"]\npublic_email_domains = ["ecb.europa.eu"]\n', encoding="utf-8")
+    assert DenyList.load(f).public_email_domains == ["ecb.europa.eu"]
+
+
+def test_a_public_domain_cannot_be_borrowed_as_a_prefix():
+    deny = DenyList(public_email_domains=["ecb.europa.eu"])
+    for text in ("w@ecb.europa.eu.my_host.lan", "w@ecb.europa.eu@evil.com", "w@ecb.europa.eu.evil.c0m"):
+        assert "email" in violations(text, deny), text
+    assert violations("mail w@ecb.europa.eu.", deny) == []  # a sentence's full stop
+
+
+@pytest.mark.parametrize("text", ["file:////Users/alice", "FILE:///Users/alice", "sqlite://///root/x"])
+def test_home_paths_after_any_number_of_slashes(text):
+    assert "home_path" in violations(text, DenyList())
+
+
+# --- /home/ stays a built-in check: fail closed even with an empty path_roots ---
+
+
+@pytest.mark.parametrize(
+    "text", ["open /home/alice/data/file.pdf failed", "file:///home/alice/x", "404 for /home/html/index.en.html"]
+)
+def test_home_dirs_are_flagged_without_any_deny_list(text):
+    assert "home_path" in violations(text, DenyList())
+
+
+def test_public_paths_let_a_site_url_path_through():
+    deny = DenyList(public_paths=["/home/html", "/home/publications/"])
+    assert violations("404 for /home/html/index.en.html", deny) == []
+    assert violations('href="/home/publications/x.pdf"', deny) == []
+    assert violations("open /home/htmlx/secret", deny) == ["home_path"]  # a whole directory name, never a prefix
+    assert violations("/home/html/x and /home/alice/y", deny) == ["home_path"]
+    assert violations("open /Users/alice/x", DenyList(public_paths=["/home/alice"])) == ["home_path"]
+
+
+def test_public_paths_load_from_the_deny_list(tmp_path):
+    f = tmp_path / "deny.toml"
+    f.write_text('public_paths = ["/home/html"]\n', encoding="utf-8")
+    assert DenyList.load(f).public_paths == ["/home/html"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["/home/html/../alice/x", "/home/html/../../Users/alice", "/home/html/../root", "/home/html//home/alice/x"],
+)
+def test_a_public_path_never_hides_a_path_glued_to_it(text):
+    assert violations(text, DenyList(public_paths=["/home/html"])) == ["home_path"]
+
+
+@pytest.mark.parametrize("text", ["/HOME/alice/x", "/users/alice/x", "/var/home/alice", "/export/home/alice/x"])
+def test_home_dirs_in_other_cases_and_places(text):
+    assert "home_path" in violations(text, DenyList())
+
+
+@pytest.mark.parametrize("entry", ["home/html", "/home/html/sub", " /home/html", "/", "/home", "/root", "/home/*"])
+def test_malformed_public_paths_are_refused(entry):
+    with pytest.raises(ValueError, match="public_paths"):
+        DenyList(public_paths=[entry])
+
+
+@pytest.mark.parametrize("unit", ["/home/html ", "/home/html/", "/home/html/x/home/html"])
+def test_public_paths_stay_linear(unit):
+    import time
+
+    deny = DenyList(public_paths=["/home/html"])
+
+    def cost(text: str) -> float:
+        best = float("inf")
+        for _ in range(3):
+            t = time.perf_counter()
+            violations(text, deny)
+            best = min(best, time.perf_counter() - t)
+        return best
+
+    assert cost(unit * 20_000) < 9 * cost(unit * 5_000) + 0.25

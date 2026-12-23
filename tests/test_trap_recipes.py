@@ -5,11 +5,11 @@ import json
 import pytest
 
 from conftest import night, src_run
+from fakes import FakeEngine
 from myopenfund_agents.bench.fixtures import Expected, Meta, Night, load, save
 from myopenfund_agents.bench.traps import load_bench
 from myopenfund_agents.cli import main
 from myopenfund_agents.core.inputs import RunRow
-from myopenfund_agents.engines.fake import FakeEngine
 
 
 def _save_base(root, green_history):

@@ -25,7 +25,10 @@ FLAG_ORDER = (
     "open_discovery_errors",
 )
 DEGRADED_EXIT = 3  # exit code of a run that completed with problems (crawler contract)
-BAD_OUTCOMES = frozenset({"degraded", "failed"})
+# Fail closed: a run is good only when the vault says so. `degraded`, `failed` and any other or missing outcome
+# (`error`, `timeout`, none recorded) is bad, so a new failure word never reads as a quiet night. A row that has not
+# finished yet is left out of the night before this check.
+OK_OUTCOMES = frozenset({"ok"})
 NO_DETAIL_SUFFIX = " (no per-source detail: failed before or outside sources)"
 NO_RUN_LINE = "No run finished during this night."
 CADENCE_UNKNOWN_LINE = "Cadence: not known for this night"
@@ -74,7 +77,7 @@ class NightSummary:
 
 
 def is_bad(row: RunRow | SourceRunRow) -> bool:
-    return row.outcome in BAD_OUTCOMES or row.exit_code not in (0, None)
+    return row.outcome not in OK_OUTCOMES or row.exit_code not in (0, None)
 
 
 def _has_own_signal(row: SourceRunRow) -> bool:

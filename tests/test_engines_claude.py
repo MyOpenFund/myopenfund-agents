@@ -17,9 +17,10 @@ from myopenfund_agents.engines.claude_code_engine import (
     CHILD_ENV_FORCED,
     REASON_CHARS,
     ClaudeCodeEngine,
+    _envelope,
+    _parse_data,
     _run,
     check_env,
-    parse_explanations,
     work_base,
 )
 from myopenfund_agents.engines.factory import engine_from_env
@@ -83,7 +84,11 @@ def test_claude_env_guards():
         ClaudeCodeEngine(A1Settings(), env={**ENV, "ANTHROPIC_API_KEY": "k"}, runner=FakeRunner())
 
 
-# --- parse_explanations -----------------------------------------------------------------------------------------
+# --- parsing an envelope ----------------------------------------------------------------------------------------
+
+
+def parse_explanations(stdout: str) -> Explanations:
+    return _parse_data(_envelope(stdout), A1Settings.feedback_errors_max)
 
 
 def test_parse_structured_and_text():

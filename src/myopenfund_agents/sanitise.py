@@ -12,7 +12,7 @@ from functools import lru_cache
 from pathlib import Path, PurePath
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 _V4_NETS = [
     ipaddress.ip_network(n)
@@ -29,13 +29,55 @@ _CREDENTIAL_RE = re.compile(
 )
 _CRED_KEYS = (
     "password", "passwd", "pwd", "secret", "token", "api_key", "apikey", "api-key",
-    "access_token", "auth_token", "secret_key", "client_secret", "authorization",
+    "access_token", "auth_token", "secret_key", "client_secret", "authorization", "cookie", "set-cookie",
 )  # fmt: skip
 _USERINFO_RE = re.compile(r"[a-z][a-z0-9+.-]{0,30}://(?:[^/\s@:]{0,256}:[^\s@]{1,512}|[A-Za-z0-9_-]{8,128})@", re.I)
+# A database or cache DSN names a deployment's user even without a password (postgresql://marc@db).
+_DSN_USER_RE = re.compile(
+    r"(?<![\w+.-])(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|clickhouse|mssql|sqlserver)"
+    r"(?:\+[a-z0-9]{1,20})?://[A-Za-z0-9._%-]{1,128}(?::[^\s@/]{0,512})?@",
+    re.I,
+)
 _BASIC_RE = re.compile(r"""authorization\\?["']?\s*[:=]\s*\\?["']?basic\s+[A-Za-z0-9+/=._~-]{6,}""", re.I)
 _BEARER_RE = re.compile(r"\bbearer\s+[A-Za-z0-9._~+/=-]{8,}", re.I)
 _GITHUB_RE = re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}")
 _SIGNED_RE = re.compile(r"(?:x-amz-signature|signature|sig|token)=[^\s&\"']{8,}", re.I)
+# The lookbehinds let a match start only at the start of a token, which keeps every scan linear.
+_AWS_KEY_RE = re.compile(r"(?<![A-Z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Z0-9])")
+_PRIVATE_KEY_RE = re.compile(r"-----BEGIN (?:[A-Z0-9]{1,20} ){0,4}PRIVATE KEY(?: BLOCK)?-----")
+_ANTHROPIC_RE = re.compile(r"sk-ant-[A-Za-z0-9_-]{10,}")
+_JWT_RE = re.compile(r"(?<![\w-])eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}")
+_SLACK_RE = re.compile(r"(?<![\w-])(?:xox[abposre]|xapp)-[A-Za-z0-9-]{10,}|hooks\.slack\.com/services/", re.I)
+# a Cookie header in any form (`Cookie: a=b`, `'Cookie': 'a=b'`, `cookie=a=b`): any name=value pair, any length
+_COOKIE_RE = re.compile(
+    r"""(?<![\w-])(?:set-)?cookie\\?["']?\s{0,8}[:=]\s{0,8}\\?["']?[^\s=;"']{1,128}=""", re.I
+)
+# A home directory, wherever a deployment keeps it: built in, so an empty path_roots still fails closed. A site
+# that uses `/home/...` as a URL path (`/home/html/index.en.html`) lists those directories in the deny-list's
+# public_paths. A URL (`file:`, `sqlite:`) may write the path after up to five slashes.
+_HOME_RE = re.compile(
+    r"(?<![\w./-])/{1,5}(?:(?:var|export)/)?(?:(?P<dir>(?i:home|users)/[A-Za-z0-9._-]+)|root(?![\w-]))"
+    r"|(?i:(?<![A-Za-z])[a-z]:\\users\\[^\\\s]+)"
+)
+_VPN_HOST_RE = re.compile(r"\.(?:ts\.net|tailscale\.net|netbird\.cloud|netbird\.selfhosted)(?![\w-])", re.I)
+# Not after `//`: that is a URL's user, a credential check's business. `mailto:` and `From:` addresses are emails.
+_EMAIL_RE = re.compile(
+    r"(?<![A-Za-z0-9._%+-])(?<!//)[A-Za-z0-9._%+-]{1,64}@"
+    r"(?P<domain>[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24})(?![\w-])"
+)
+# reason -> pattern, for the patterns that name their own reason
+_NAMED = (
+    ("aws_key", _AWS_KEY_RE),
+    ("private_key", _PRIVATE_KEY_RE),
+    ("anthropic_key", _ANTHROPIC_RE),
+    ("jwt", _JWT_RE),
+    ("slack_token", _SLACK_RE),
+    ("cookie", _COOKIE_RE),
+    ("vpn_host", _VPN_HOST_RE),
+)
+
+
+_PUBLIC_PATH_RE = re.compile(r"/(?:home|Users)/[A-Za-z0-9._-]+/?")
 
 
 class DenyList(BaseModel):
@@ -43,6 +85,18 @@ class DenyList(BaseModel):
 
     hosts: list[str] = Field(default_factory=list)
     path_roots: list[str] = Field(default_factory=list)
+    # Email addresses at these domains (or their subdomains) are public, e.g. a site's webmaster in an error page.
+    public_email_domains: list[str] = Field(default_factory=list)
+    # Home-level directories a site uses as URL paths (`/home/html`): whole directory names, never prefixes.
+    public_paths: list[str] = Field(default_factory=list)
+
+    @field_validator("public_paths")
+    @classmethod
+    def _home_level(cls, value: list[str]) -> list[str]:
+        bad = [p for p in value if not _PUBLIC_PATH_RE.fullmatch(p)]
+        if bad:
+            raise ValueError(f"public_paths: each entry is /home/<dir> or /Users/<dir>, got {len(bad)} other(s)")
+        return value
 
     @classmethod
     def load(cls, path: str | Path | None) -> DenyList:
@@ -50,7 +104,7 @@ class DenyList(BaseModel):
             return cls()
         with open(path, "rb") as fh:
             data = tomllib.load(fh)
-        unknown = sorted(set(data) - {"hosts", "path_roots"})
+        unknown = sorted(set(data) - set(cls.model_fields))
         if unknown:
             raise ValueError(f"unknown deny-list keys: {', '.join(unknown)}")
         return cls(**data)
@@ -121,12 +175,40 @@ def _path_hit(root: str, text: str) -> bool:
     return re.search(re.escape(bare) + r"(?:(?![\w.-])|(?=\.+(?![\w-])))", text) is not None
 
 
+# What may follow a public path in the same token and still hide a home path: `..`, or another home or /root.
+_GLUED_RE = re.compile(r"/\.\.|/(?i:home|users)/|/root(?![\w-])")
+_TOKEN_END_RE = re.compile(r"[\s\"'<>]|$")
+
+
+def _public_home(m: re.Match[str], text: str, public: set[str]) -> bool:
+    """A `/home/<dir>` or `/Users/<dir>` match the deny-list names as a public URL path, with nothing glued after it
+    in the same token that could reach another home (`/home/html/../alice`); `/root` and Windows never."""
+    found = m.group("dir")
+    if found is None or "/" + found not in public:
+        return False
+    end = _TOKEN_END_RE.search(text, m.end()).start()
+    return _GLUED_RE.search(text, m.end(), end) is None
+
+
+_GOES_ON_RE = re.compile(r"[.@][\w-]")
+
+
+def _public_email(m: re.Match[str], text: str, deny: DenyList) -> bool:
+    """The address is at a public domain, and the domain really ends there: the regex may have stopped early on a
+    longer host (`w@ecb.europa.eu.my_host.lan`), which is never public."""
+    if _GOES_ON_RE.match(text, m.end()):
+        return False
+    d = m.group("domain").lower()
+    allowed = [p.lower().lstrip(".") for p in deny.public_email_domains if p.strip(".")]
+    return any(d == p or d.endswith("." + p) for p in allowed)
+
+
 def violations(text: str, deny: DenyList) -> list[str]:
     """Sorted unique reason names; never the matched value."""
     found: set[str] = set()
     if _has_private_ip(text):
         found.add("private_ip")
-    if _CREDENTIAL_RE.search(text) or _USERINFO_RE.search(text) or _BASIC_RE.search(text):
+    if _CREDENTIAL_RE.search(text) or _USERINFO_RE.search(text) or _BASIC_RE.search(text) or _DSN_USER_RE.search(text):
         found.add("credential")
     if _BEARER_RE.search(text):
         found.add("bearer")
@@ -134,6 +216,12 @@ def violations(text: str, deny: DenyList) -> list[str]:
         found.add("github_token")
     if _SIGNED_RE.search(text):
         found.add("signed_url")
+    found.update(reason for reason, pattern in _NAMED if pattern.search(text))
+    public = {p.rstrip("/") for p in deny.public_paths}
+    if any(not _public_home(m, text, public) for m in _HOME_RE.finditer(text)):
+        found.add("home_path")
+    if any(not _public_email(m, text, deny) for m in _EMAIL_RE.finditer(text)):
+        found.add("email")
     low = text.lower()
     if any(h and h.lower() in low for h in deny.hosts):
         found.add("deny_host")
