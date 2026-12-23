@@ -380,8 +380,6 @@ def test_wider_patterns(text, reason):
         "cookie policy page changed",
         "https://www.ecb.europa.eu/home/html/index.en.html",
         "/home/ page of the site",
-        "404 for /home/html/index.en.html",
-        'href="/home/publications/x.pdf"',
         "https://user@example.org/x",
         "postgresql://db.internal:5432/vault",
         "the 2026 annual report (PDF, 3.2 MB)",
@@ -442,3 +440,28 @@ def test_a_public_domain_cannot_be_borrowed_as_a_prefix():
 @pytest.mark.parametrize("text", ["file:////Users/alice", "FILE:///Users/alice", "sqlite://///root/x"])
 def test_home_paths_after_any_number_of_slashes(text):
     assert "home_path" in violations(text, DenyList())
+
+
+# --- /home/ stays a built-in check: fail closed even with an empty path_roots ---
+
+
+@pytest.mark.parametrize(
+    "text", ["open /home/alice/data/file.pdf failed", "file:///home/alice/x", "404 for /home/html/index.en.html"]
+)
+def test_home_dirs_are_flagged_without_any_deny_list(text):
+    assert "home_path" in violations(text, DenyList())
+
+
+def test_public_paths_let_a_site_url_path_through():
+    deny = DenyList(public_paths=["/home/html", "/home/publications/"])
+    assert violations("404 for /home/html/index.en.html", deny) == []
+    assert violations('href="/home/publications/x.pdf"', deny) == []
+    assert violations("open /home/htmlx/secret", deny) == ["home_path"]  # a whole directory name, never a prefix
+    assert violations("/home/html/x and /home/alice/y", deny) == ["home_path"]
+    assert violations("open /Users/alice/x", DenyList(public_paths=["/home/alice"])) == ["home_path"]
+
+
+def test_public_paths_load_from_the_deny_list(tmp_path):
+    f = tmp_path / "deny.toml"
+    f.write_text('public_paths = ["/home/html"]\n', encoding="utf-8")
+    assert DenyList.load(f).public_paths == ["/home/html"]

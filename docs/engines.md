@@ -198,8 +198,8 @@ the configured engine, scored on its explanations against `bench/thresholds.toml
 Bench nights and reports are committed to a public repository. Besides its built-in checks (private
 IPv4 and IPv6 addresses, credentials including `Authorization: Basic` and a database or cache DSN's user, bearer,
 GitHub, Anthropic and Slack tokens, Slack webhooks, AWS access keys, private-key headers, JWTs, cookies, signed URLs,
-home paths (`/Users/<name>`, `/root`, `C:\Users\<name>`, also in `file:` and `sqlite:` URLs; not `/home/`, which
-sites use as a URL path: list your own home directory under `path_roots`), Tailscale and NetBird host names, email
+home paths (`/home/<name>`, `/Users/<name>`, `/root`, `C:\Users\<name>`, also in `file:` and `sqlite:` URLs, with or
+without a deny-list), Tailscale and NetBird host names, email
 addresses), the sanitiser refuses the host names and local path roots of your deployment, listed in a TOML
 file named by `MOF_AGENTS_DENYLIST`:
 
@@ -207,7 +207,12 @@ file named by `MOF_AGENTS_DENYLIST`:
 hosts = ["nas.example.lan"]
 path_roots = ["/srv/private/", "/home/me/"]
 public_email_domains = ["ecb.europa.eu"]  # optional: addresses at these domains (and subdomains) are public
+public_paths = ["/home/html"]  # optional: home-level directories a site uses as URL paths (whole names)
 ```
+
+A site that uses `/home/...` in its own URL paths (the ECB does) would otherwise have every error sample naming
+such a path refused as a home path: list those directories in `public_paths`. Each entry is a whole directory
+name: `/home/html` lets `/home/html/index.en.html` through, never `/home/htmlx/`.
 
 Both commands use it: `bench-capture` refuses a night that carries any listed entry, `bench-run`
 refuses or withholds report text that does. `bench-capture` **requires** it: with the variable unset, or
