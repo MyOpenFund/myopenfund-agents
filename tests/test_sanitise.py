@@ -326,7 +326,20 @@ def test_authorization_key_is_a_credential_key():
         ("redis://u@cache:6379", "credential"),
         ("mongodb+srv://svc@cluster0.example.net/db", "credential"),
         ("postgresql+psycopg://alice@db/vault", "credential"),
-        ("open /home/alice/data/file.pdf failed", "home_path"),
+        ("open /Users/alice/Library/x failed", "home_path"),
+        ("db file:///Users/alice/vault/x.pdf", "home_path"),
+        ("sqlite:////root/v.db", "home_path"),
+        ("cd /root", "home_path"),
+        (r"c:\users\alice\x", "home_path"),
+        ("Cookie: lang=en; JSESSIONID=0123456789ABCDEF", "cookie"),
+        ("Cookie: a=b", "cookie"),
+        ("""headers={'Cookie': 'sid=abcdef123456'}""", "cookie"),
+        ("ua mailto:ops.person@example.org", "email"),
+        ("From:ops.person@example.org", "email"),
+        ("dsn postgresql://alice:@db/vault", "credential"),
+        ("-----BEGIN PGP PRIVATE KEY BLOCK-----", "private_key"),
+        ("slack " + "xo" + "xe-" + "1" * 12, "slack_token"),
+        ("slack " + "xa" + "pp-" + "1-A0-" + "2" * 12, "slack_token"),
         ("open /Users/alice/code failed", "home_path"),
         (r"C:\Users\alice\AppData\x", "home_path"),
         ("connect nas.tail1234.ts.net:5432", "vpn_host"),
@@ -350,6 +363,9 @@ def test_wider_patterns(text, reason):
         "cookie policy page changed",
         "https://www.ecb.europa.eu/home/html/index.en.html",
         "/home/ page of the site",
+        "404 for /home/html/index.en.html",
+        'href="/home/publications/x.pdf"',
+        "https://user@example.org/x",
         "postgresql://db.internal:5432/vault",
         "the 2026 annual report (PDF, 3.2 MB)",
         "xoxo hugs",
@@ -377,3 +393,23 @@ def test_wider_patterns_stay_linear():
     for unit in ("-", "eyJ", "a@", "xoxb-", "/home/", "AKIA", "postgresql:/", "a.ts", "cookie:", "-----BEGIN "):
         small, large = cost(unit * 5_000), cost(unit * 20_000)
         assert large < 9 * small + 0.25, unit  # the slack absorbs scheduler noise; a quadratic scan costs seconds
+
+
+def test_cookie_keys_are_credential_keys():
+    assert check_tree({"Cookie": "sid=abcdef123456"}, DenyList()) == ["$.Cookie: credential"]
+    assert "$.set-cookie: credential" in check_tree({"set-cookie": "sid=0123456789"}, DenyList())
+
+
+def test_public_email_domains_are_allowed():
+    deny = DenyList(public_email_domains=["ecb.europa.eu"])
+    assert violations("contact webmaster@ecb.europa.eu", deny) == []
+    assert violations("contact webmaster@press.ecb.europa.eu", deny) == []
+    assert violations("contact someone@notecb.europa.eu", deny) == ["email"]
+    assert violations("webmaster@ecb.europa.eu and ops@example.org", deny) == ["email"]
+    assert violations("contact webmaster@ecb.europa.eu", DenyList()) == ["email"]
+
+
+def test_public_email_domains_load_from_the_deny_list(tmp_path):
+    f = tmp_path / "deny.toml"
+    f.write_text('hosts = ["nas.lan"]\npublic_email_domains = ["ecb.europa.eu"]\n', encoding="utf-8")
+    assert DenyList.load(f).public_email_domains == ["ecb.europa.eu"]

@@ -29,13 +29,13 @@ _CREDENTIAL_RE = re.compile(
 )
 _CRED_KEYS = (
     "password", "passwd", "pwd", "secret", "token", "api_key", "apikey", "api-key",
-    "access_token", "auth_token", "secret_key", "client_secret", "authorization",
+    "access_token", "auth_token", "secret_key", "client_secret", "authorization", "cookie", "set-cookie",
 )  # fmt: skip
 _USERINFO_RE = re.compile(r"[a-z][a-z0-9+.-]{0,30}://(?:[^/\s@:]{0,256}:[^\s@]{1,512}|[A-Za-z0-9_-]{8,128})@", re.I)
 # A database or cache DSN names a deployment's user even without a password (postgresql://marc@db).
 _DSN_USER_RE = re.compile(
     r"(?<![\w+.-])(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|clickhouse|mssql|sqlserver)"
-    r"(?:\+[a-z0-9]{1,20})?://[A-Za-z0-9._%-]{1,128}@",
+    r"(?:\+[a-z0-9]{1,20})?://[A-Za-z0-9._%-]{1,128}(?::[^\s@/]{0,512})?@",
     re.I,
 )
 _BASIC_RE = re.compile(r"""authorization\\?["']?\s*[:=]\s*\\?["']?basic\s+[A-Za-z0-9+/=._~-]{6,}""", re.I)
@@ -44,15 +44,26 @@ _GITHUB_RE = re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,
 _SIGNED_RE = re.compile(r"(?:x-amz-signature|signature|sig|token)=[^\s&\"']{8,}", re.I)
 # The lookbehinds let a match start only at the start of a token, which keeps every scan linear.
 _AWS_KEY_RE = re.compile(r"(?<![A-Z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Z0-9])")
-_PRIVATE_KEY_RE = re.compile(r"-----BEGIN (?:[A-Z0-9]{1,20} ){0,4}PRIVATE KEY-----")
+_PRIVATE_KEY_RE = re.compile(r"-----BEGIN (?:[A-Z0-9]{1,20} ){0,4}PRIVATE KEY(?: BLOCK)?-----")
 _ANTHROPIC_RE = re.compile(r"sk-ant-[A-Za-z0-9_-]{10,}")
 _JWT_RE = re.compile(r"(?<![\w-])eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}")
-_SLACK_RE = re.compile(r"(?<![\w-])xox[abposr]-[A-Za-z0-9-]{10,}|hooks\.slack\.com/services/", re.I)
-_COOKIE_RE = re.compile(r"(?<![\w-])(?:set-)?cookie\s{0,8}:\s{0,8}[^\s=;]{1,128}=[^\s;]{4,}", re.I)
-_HOME_RE = re.compile(r"(?<![\w./-])/(?:home|Users)/[A-Za-z0-9._-]+|(?<![\w./-])/root/|[A-Za-z]:\\Users\\[^\\\s]+")
+_SLACK_RE = re.compile(r"(?<![\w-])(?:xox[abposre]|xapp)-[A-Za-z0-9-]{10,}|hooks\.slack\.com/services/", re.I)
+# a Cookie header in any form (`Cookie: a=b`, `'Cookie': 'a=b'`, `cookie=a=b`): any name=value pair, any length
+_COOKIE_RE = re.compile(
+    r"""(?<![\w-])(?:set-)?cookie\\?["']?\s{0,8}[:=]\s{0,8}\\?["']?[^\s=;"']{1,128}=""", re.I
+)
+# `/home/` is left out: sites use it as a URL path (`/home/html/index.en.html`); list your own home directory under
+# the deny-list's path_roots. A `file:` or `sqlite:` URL may write the path after any number of slashes.
+_HOME_RE = re.compile(
+    r"(?:(?<![\w./-])|(?<=file:/)|(?<=file://)|(?<=sqlite:/)|(?<=sqlite://)|(?<=sqlite:///))"
+    r"/(?:Users/[A-Za-z0-9._-]+|root(?![\w-]))"
+    r"|(?i:(?<![A-Za-z])[a-z]:\\users\\[^\\\s]+)"
+)
 _VPN_HOST_RE = re.compile(r"\.(?:ts\.net|tailscale\.net|netbird\.cloud|netbird\.selfhosted)(?![\w-])", re.I)
+# Not after `//`: that is a URL's user, a credential check's business. `mailto:` and `From:` addresses are emails.
 _EMAIL_RE = re.compile(
-    r"(?<![A-Za-z0-9._%+/:-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}(?![\w-])"
+    r"(?<![A-Za-z0-9._%+-])(?<!//)[A-Za-z0-9._%+-]{1,64}@"
+    r"(?P<domain>[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24})(?![\w-])"
 )
 # reason -> pattern, for the patterns that name their own reason
 _NAMED = (
@@ -64,7 +75,6 @@ _NAMED = (
     ("cookie", _COOKIE_RE),
     ("home_path", _HOME_RE),
     ("vpn_host", _VPN_HOST_RE),
-    ("email", _EMAIL_RE),
 )
 
 
@@ -73,6 +83,8 @@ class DenyList(BaseModel):
 
     hosts: list[str] = Field(default_factory=list)
     path_roots: list[str] = Field(default_factory=list)
+    # Email addresses at these domains (or their subdomains) are public, e.g. a site's webmaster in an error page.
+    public_email_domains: list[str] = Field(default_factory=list)
 
     @classmethod
     def load(cls, path: str | Path | None) -> DenyList:
@@ -80,7 +92,7 @@ class DenyList(BaseModel):
             return cls()
         with open(path, "rb") as fh:
             data = tomllib.load(fh)
-        unknown = sorted(set(data) - {"hosts", "path_roots"})
+        unknown = sorted(set(data) - set(cls.model_fields))
         if unknown:
             raise ValueError(f"unknown deny-list keys: {', '.join(unknown)}")
         return cls(**data)
@@ -151,6 +163,12 @@ def _path_hit(root: str, text: str) -> bool:
     return re.search(re.escape(bare) + r"(?:(?![\w.-])|(?=\.+(?![\w-])))", text) is not None
 
 
+def _public_email(domain: str, deny: DenyList) -> bool:
+    d = domain.lower()
+    allowed = [p.lower().lstrip(".") for p in deny.public_email_domains if p.strip(".")]
+    return any(d == p or d.endswith("." + p) for p in allowed)
+
+
 def violations(text: str, deny: DenyList) -> list[str]:
     """Sorted unique reason names; never the matched value."""
     found: set[str] = set()
@@ -165,6 +183,8 @@ def violations(text: str, deny: DenyList) -> list[str]:
     if _SIGNED_RE.search(text):
         found.add("signed_url")
     found.update(reason for reason, pattern in _NAMED if pattern.search(text))
+    if any(not _public_email(m.group("domain"), deny) for m in _EMAIL_RE.finditer(text)):
+        found.add("email")
     low = text.lower()
     if any(h and h.lower() in low for h in deny.hosts):
         found.add("deny_host")
