@@ -273,10 +273,6 @@ def _parse_data(data: dict[str, Any], limit: int, clean: Callable[[Any], Any] = 
     raise AnswerError("output holds neither structured_output nor a JSON object in result", NOT_JSON)
 
 
-def parse_explanations(stdout: str) -> Explanations:
-    return _parse_data(_envelope(stdout), A1Settings.feedback_errors_max)
-
-
 def _int_or_none(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 

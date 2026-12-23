@@ -8,15 +8,19 @@ version = "0.1.0"
 description = "MyOpenFund agents: A1 nightly triage core and engine bench"
 readme = "README.md"
 requires-python = ">=3.12"
+# Bounded to the major versions the tests run on: a new major release is adopted on purpose, never by accident.
+# mcp and openai are imported directly (bench capture, the pydantic-ai engine), so they are named here too.
 dependencies = [
-    "pydantic>=2.8",
-    "pydantic-ai-slim[openai,mcp]>=1.0",
+    "pydantic>=2.8,<3",
+    "pydantic-ai-slim[openai,mcp]>=2.80,<3",
+    "mcp>=2.0,<3",
+    "openai>=3.0,<4",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=8",
-    "ruff>=0.6",
+    "pytest>=8,<10",
+    "ruff>=0.6,<1",
 ]
 
 [project.scripts]

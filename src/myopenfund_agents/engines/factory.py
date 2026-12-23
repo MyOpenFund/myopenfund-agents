@@ -1,4 +1,5 @@
-"""Choose the engine from the environment only (MOF_AGENTS_ENGINE, _MODEL, _EFFORT, _BASE_URL, _API_KEY, _ALLOW_PAID_API).
+"""Choose the engine from the environment only: MOF_AGENTS_ENGINE, _MODEL, _EFFORT, _OUTPUT_MODE, _BASE_URL, _API_KEY,
+_ALLOW_PAID_API.
 
 Paid-usage guard: pydantic-ai without MOF_AGENTS_BASE_URL resolves a provider model string (`openai:...`) whose key
 pydantic-ai reads from the environment, so a stray OPENAI_API_KEY would bill. That path needs
@@ -29,6 +30,7 @@ def engine_from_env(settings: A1Settings, env: Mapping[str, str] | None = None) 
     env = os.environ if env is None else env
     name = env.get("MOF_AGENTS_ENGINE") or DEFAULT_ENGINE
     effort = env.get("MOF_AGENTS_EFFORT") or None
+    output_mode = env.get("MOF_AGENTS_OUTPUT_MODE") or None
     if name == "pydantic-ai":
         if effort is not None:
             raise EngineError("pydantic-ai: MOF_AGENTS_EFFORT applies to claude-code only; unset it")
@@ -44,8 +46,10 @@ def engine_from_env(settings: A1Settings, env: Mapping[str, str] | None = None) 
                 f"environment; set MOF_AGENTS_BASE_URL to a local endpoint, or {ALLOW_PAID_VAR}=true to accept"
             )
         built = build_model(model, base_url, env.get("MOF_AGENTS_API_KEY") or None)
-        return PydanticAIEngine(built, settings, model_label=model)
+        return PydanticAIEngine(built, settings, model_label=model, output_mode=output_mode or "tool")
     if name == "claude-code":
+        if output_mode is not None:  # `claude -p` always answers through its own --json-schema
+            raise EngineError("claude-code: MOF_AGENTS_OUTPUT_MODE applies to pydantic-ai only; unset it")
         from myopenfund_agents.engines.claude_code_engine import DEFAULT_MODEL, ClaudeCodeEngine
 
         return ClaudeCodeEngine(

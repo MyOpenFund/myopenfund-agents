@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from conftest import night, src_run
+from fakes import FakeEngine
 from myopenfund_agents import cli
 from myopenfund_agents.bench import traps
 from myopenfund_agents.bench.fixtures import Expected, Meta, Night, save
@@ -23,7 +24,6 @@ from myopenfund_agents.core.explanations import Explanation, Explanations, Quote
 from myopenfund_agents.core.findings import Category, Severity
 from myopenfund_agents.core.summary import build_summary
 from myopenfund_agents.engines.base import EngineError, EngineResult
-from myopenfund_agents.engines.fake import FakeEngine
 from myopenfund_agents.sanitise import DenyList
 from myopenfund_agents.settings import A1Settings
 
@@ -1095,3 +1095,13 @@ def test_cli_prod_run_with_an_unpinned_engine_costs_nothing(
     code = cli.main(["bench-run", "--profile", "prod", "--nights", str(nights), "--results", str(tmp_path / "r")])
     assert code == 2 and missing in capsys.readouterr().err
     assert not (tmp_path / "r").exists()
+
+
+def test_report_records_the_output_mode(tmp_path, green_history):
+    n = _known_problem_night(green_history)
+    engine = _fake()
+    engine.output_mode = "prompted"
+    scores, verdicts = run_bench([n], engine, A1Settings(), 1, load_thresholds(THRESHOLDS, "local"))
+    md = write_report(tmp_path, engine, "local", scores, verdicts, **_rec("local"))
+    assert json.loads(md.with_suffix(".json").read_text(encoding="utf-8"))["output_mode"] == "prompted"
+    assert "Output mode: prompted." in md.read_text(encoding="utf-8")

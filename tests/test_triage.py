@@ -6,6 +6,7 @@ import pytest
 
 import myopenfund_agents.core.triage as triage_mod
 from conftest import END, night, src_run
+from fakes import FakeEngine
 from myopenfund_agents.core.actions import TRUST_ANY, Kind, plan_actions
 from myopenfund_agents.core.detector import detect
 from myopenfund_agents.core.explanations import Explanation, Explanations, Quote
@@ -17,7 +18,6 @@ from myopenfund_agents.core.summary import build_summary
 from myopenfund_agents.core.triage import triage
 from myopenfund_agents.engines.base import EngineError
 from myopenfund_agents.engines.claude_code_engine import REASON_CHARS, ClaudeCodeEngine
-from myopenfund_agents.engines.fake import FakeEngine
 from myopenfund_agents.sanitise import DenyList, error_text, violations
 from myopenfund_agents.settings import A1Settings
 
