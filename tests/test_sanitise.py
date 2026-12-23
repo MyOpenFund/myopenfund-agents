@@ -159,17 +159,34 @@ def test_check_tree_credential_keys():
     assert check_tree({"password": "password=hunter22"}, DenyList()) == ["$.password: credential"]
 
 
-def test_linear_time_on_adversarial_input():
+def _scan_cost(text: str) -> float:
     import time
 
-    t = time.monotonic()
-    assert violations("ab" * 100_000, DenyList()) == []
-    assert violations("1:" * 100_000, DenyList()) == []
-    assert violations("1::" * 66_000, DenyList()) == []
-    assert violations("1." * 100_000, DenyList()) == []
-    assert violations("http://" + "a:" * 100_000, DenyList()) == []
-    assert violations("9" * 5000 + ".1.1.1", DenyList()) == []
-    assert time.monotonic() - t < 2
+    best = float("inf")
+    for _ in range(3):
+        t = time.perf_counter()
+        violations(text, DenyList())
+        best = min(best, time.perf_counter() - t)
+    return best
+
+
+@pytest.mark.parametrize(
+    ("make", "n"),
+    [
+        (lambda k: "ab" * k, 100_000),
+        (lambda k: "1:" * k, 100_000),
+        (lambda k: "1::" * k, 66_000),
+        (lambda k: "1." * k, 100_000),
+        (lambda k: "http://" + "a:" * k, 100_000),
+        (lambda k: "9" * k + ".1.1.1", 5000),
+    ],
+)
+def test_linear_time_on_adversarial_input(make, n):
+    """Clean, and four times the input costs about four times the time (a quadratic scan would cost sixteen): a
+    ratio, not a wall-clock limit, so a slow or loaded machine does not fail it."""
+    assert violations(make(n), DenyList()) == []
+    small, large = _scan_cost(make(n // 4)), _scan_cost(make(n))
+    assert large < 9 * small + 0.25
 
 
 def test_unsupported_types_fail_closed():
