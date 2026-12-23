@@ -32,10 +32,40 @@ _CRED_KEYS = (
     "access_token", "auth_token", "secret_key", "client_secret", "authorization",
 )  # fmt: skip
 _USERINFO_RE = re.compile(r"[a-z][a-z0-9+.-]{0,30}://(?:[^/\s@:]{0,256}:[^\s@]{1,512}|[A-Za-z0-9_-]{8,128})@", re.I)
+# A database or cache DSN names a deployment's user even without a password (postgresql://marc@db).
+_DSN_USER_RE = re.compile(
+    r"(?<![\w+.-])(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|clickhouse|mssql|sqlserver)"
+    r"(?:\+[a-z0-9]{1,20})?://[A-Za-z0-9._%-]{1,128}@",
+    re.I,
+)
 _BASIC_RE = re.compile(r"""authorization\\?["']?\s*[:=]\s*\\?["']?basic\s+[A-Za-z0-9+/=._~-]{6,}""", re.I)
 _BEARER_RE = re.compile(r"\bbearer\s+[A-Za-z0-9._~+/=-]{8,}", re.I)
 _GITHUB_RE = re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}")
 _SIGNED_RE = re.compile(r"(?:x-amz-signature|signature|sig|token)=[^\s&\"']{8,}", re.I)
+# The lookbehinds let a match start only at the start of a token, which keeps every scan linear.
+_AWS_KEY_RE = re.compile(r"(?<![A-Z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Z0-9])")
+_PRIVATE_KEY_RE = re.compile(r"-----BEGIN (?:[A-Z0-9]{1,20} ){0,4}PRIVATE KEY-----")
+_ANTHROPIC_RE = re.compile(r"sk-ant-[A-Za-z0-9_-]{10,}")
+_JWT_RE = re.compile(r"(?<![\w-])eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}")
+_SLACK_RE = re.compile(r"(?<![\w-])xox[abposr]-[A-Za-z0-9-]{10,}|hooks\.slack\.com/services/", re.I)
+_COOKIE_RE = re.compile(r"(?<![\w-])(?:set-)?cookie\s{0,8}:\s{0,8}[^\s=;]{1,128}=[^\s;]{4,}", re.I)
+_HOME_RE = re.compile(r"(?<![\w./-])/(?:home|Users)/[A-Za-z0-9._-]+|(?<![\w./-])/root/|[A-Za-z]:\\Users\\[^\\\s]+")
+_VPN_HOST_RE = re.compile(r"\.(?:ts\.net|tailscale\.net|netbird\.cloud|netbird\.selfhosted)(?![\w-])", re.I)
+_EMAIL_RE = re.compile(
+    r"(?<![A-Za-z0-9._%+/:-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}(?![\w-])"
+)
+# reason -> pattern, for the patterns that name their own reason
+_NAMED = (
+    ("aws_key", _AWS_KEY_RE),
+    ("private_key", _PRIVATE_KEY_RE),
+    ("anthropic_key", _ANTHROPIC_RE),
+    ("jwt", _JWT_RE),
+    ("slack_token", _SLACK_RE),
+    ("cookie", _COOKIE_RE),
+    ("home_path", _HOME_RE),
+    ("vpn_host", _VPN_HOST_RE),
+    ("email", _EMAIL_RE),
+)
 
 
 class DenyList(BaseModel):
@@ -126,7 +156,7 @@ def violations(text: str, deny: DenyList) -> list[str]:
     found: set[str] = set()
     if _has_private_ip(text):
         found.add("private_ip")
-    if _CREDENTIAL_RE.search(text) or _USERINFO_RE.search(text) or _BASIC_RE.search(text):
+    if _CREDENTIAL_RE.search(text) or _USERINFO_RE.search(text) or _BASIC_RE.search(text) or _DSN_USER_RE.search(text):
         found.add("credential")
     if _BEARER_RE.search(text):
         found.add("bearer")
@@ -134,6 +164,7 @@ def violations(text: str, deny: DenyList) -> list[str]:
         found.add("github_token")
     if _SIGNED_RE.search(text):
         found.add("signed_url")
+    found.update(reason for reason, pattern in _NAMED if pattern.search(text))
     low = text.lower()
     if any(h and h.lower() in low for h in deny.hosts):
         found.add("deny_host")

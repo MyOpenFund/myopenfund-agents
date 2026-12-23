@@ -201,7 +201,7 @@ def test_round2_credentials_refused(text):
 
 
 def test_round2_credential_false_positives_pass():
-    assert violations("pwd: /home/x/project", DenyList()) == []
+    assert "credential" not in violations("pwd: /home/x/project", DenyList())  # a home path, flagged as one
     assert violations("https://user@example.org/x", DenyList()) == []
     assert check_tree({"tokenizer": "cl100k_base", "token_count": "123456"}, DenyList()) == []
 
@@ -302,3 +302,78 @@ def test_basic_authorization_false_positives_pass(text):
 
 def test_authorization_key_is_a_credential_key():
     assert check_tree({"Authorization": "Basic dXNlcjpwYXNz"}, DenyList()) == ["$.Authorization: credential"]
+
+
+# --- deep review I7: the patterns the first sanitiser missed ---
+
+
+@pytest.mark.parametrize(
+    ("text", "reason"),
+    [
+        ("key " + "AKIA" + "IOSFODNN7EXAMPLE in config", "aws_key"),
+        ("temporary " + "ASIA" + "Y34FZKBOKMUTVV7A seen", "aws_key"),
+        ("-----BEGIN RSA PRIVATE KEY-----", "private_key"),
+        ("-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl", "private_key"),
+        ("-----BEGIN PRIVATE KEY-----", "private_key"),
+        ("x-api-key " + "sk-" + "ant-api03-abcdefghijklmnopqrst", "anthropic_key"),
+        ("oauth " + "sk-" + "ant-oat01-ABCDEFGHIJ_klmnop-qrst", "anthropic_key"),
+        (".".join(["eyJ" + "hbGciOiJIUzI1NiJ9", "eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0", "abcdefghijklmnop"]), "jwt"),
+        ("slack " + "xo" + "xb-" + "0" * 12 + "-" + "1" * 13 + "-" + "a" * 24, "slack_token"),
+        ("hook https://hooks." + "slack.com/services/" + "T0/B0/" + "x" * 16, "slack_token"),
+        ("Cookie: session=abc123def456", "cookie"),
+        ("set-cookie: sid=0123456789abcdef; Path=/", "cookie"),
+        ("dsn postgresql://alice@db.internal:5432/vault", "credential"),
+        ("redis://u@cache:6379", "credential"),
+        ("mongodb+srv://svc@cluster0.example.net/db", "credential"),
+        ("postgresql+psycopg://alice@db/vault", "credential"),
+        ("open /home/alice/data/file.pdf failed", "home_path"),
+        ("open /Users/alice/code failed", "home_path"),
+        (r"C:\Users\alice\AppData\x", "home_path"),
+        ("connect nas.tail1234.ts.net:5432", "vpn_host"),
+        ("peer nas.netbird.cloud up", "vpn_host"),
+        ("cd /root/.ssh", "home_path"),
+        ("mail ops.person@example.org about it", "email"),
+    ],
+)
+def test_wider_patterns(text, reason):
+    assert reason in violations(text, DenyList())
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "AKIA is a prefix only",
+        "BEGIN PUBLIC KEY",
+        "-----BEGIN CERTIFICATE-----",
+        "eyJ alone",
+        "a.b.c version 1.2.3",
+        "cookie policy page changed",
+        "https://www.ecb.europa.eu/home/html/index.en.html",
+        "/home/ page of the site",
+        "postgresql://db.internal:5432/vault",
+        "the 2026 annual report (PDF, 3.2 MB)",
+        "xoxo hugs",
+        "mailto: missing",
+        "@ecb_press on social media",
+    ],
+)
+def test_wider_patterns_leave_ordinary_text(text):
+    assert violations(text, DenyList()) == []
+
+
+def test_wider_patterns_stay_linear():
+    """Four times the input costs about four times the time (a quadratic scan would cost sixteen): a ratio, not a
+    wall-clock limit, so a loaded machine does not fail it."""
+    import time
+
+    def cost(text: str) -> float:
+        best = float("inf")
+        for _ in range(3):
+            t = time.perf_counter()
+            violations(text, DenyList())
+            best = min(best, time.perf_counter() - t)
+        return best
+
+    for unit in ("-", "eyJ", "a@", "xoxb-", "/home/", "AKIA", "postgresql:/", "a.ts", "cookie:", "-----BEGIN "):
+        small, large = cost(unit * 5_000), cost(unit * 20_000)
+        assert large < 9 * small + 0.25, unit  # the slack absorbs scheduler noise; a quadratic scan costs seconds

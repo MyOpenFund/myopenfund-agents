@@ -1,8 +1,10 @@
 from datetime import timedelta
 
+import pytest
+
 from conftest import END, night, src_run
 from myopenfund_agents.core.inputs import CadenceRow, DiscoveryError, NightInputs, RunRow
-from myopenfund_agents.core.summary import NightSummary, SourceState, build_summary
+from myopenfund_agents.core.summary import OK_OUTCOMES, NightSummary, SourceState, build_summary, is_bad
 from myopenfund_agents.settings import A1Settings
 
 SETTINGS = A1Settings()
@@ -525,3 +527,23 @@ def test_negative_counters_never_explain_a_failed_run():
     for kw in ({"fetch_errors": -1}, {"bad_content": -2}, {"docs_failed": -1}):
         text = build_summary(night([src_run("se", run_id="x", **kw)], runs=[run]), A1Settings()).text
         assert "- x (no per-source detail" in text
+
+
+# --- deep review I2: fail-closed outcome vocabulary ---
+
+@pytest.mark.parametrize("outcome", ["error", "crashed", "timeout", "killed", "", None, "OK ", "running"])
+def test_any_outcome_but_ok_is_bad(outcome):
+    assert not OK_OUTCOMES & {outcome}
+    assert is_bad(src_run("us", outcome=outcome))
+
+
+def test_ok_with_exit_zero_or_unknown_is_good():
+    assert not is_bad(src_run("us"))
+    assert not is_bad(src_run("us", exit_code=None))
+    assert is_bad(src_run("us", exit_code=1))
+
+
+@pytest.mark.parametrize("outcome", ["error", "timeout", None])
+def test_an_unknown_outcome_flags_its_source(outcome):
+    s = build_summary(night([src_run("us", outcome=outcome, exit_code=None), src_run("fr")]), A1Settings())
+    assert "failed_run" in s.unusual["us"].flags and "fr" not in s.unusual
