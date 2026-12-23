@@ -413,3 +413,15 @@ def test_public_email_domains_load_from_the_deny_list(tmp_path):
     f = tmp_path / "deny.toml"
     f.write_text('hosts = ["nas.lan"]\npublic_email_domains = ["ecb.europa.eu"]\n', encoding="utf-8")
     assert DenyList.load(f).public_email_domains == ["ecb.europa.eu"]
+
+
+def test_a_public_domain_cannot_be_borrowed_as_a_prefix():
+    deny = DenyList(public_email_domains=["ecb.europa.eu"])
+    for text in ("w@ecb.europa.eu.my_host.lan", "w@ecb.europa.eu@evil.com", "w@ecb.europa.eu.evil.c0m"):
+        assert "email" in violations(text, deny), text
+    assert violations("mail w@ecb.europa.eu.", deny) == []  # a sentence's full stop
+
+
+@pytest.mark.parametrize("text", ["file:////Users/alice", "FILE:///Users/alice", "sqlite://///root/x"])
+def test_home_paths_after_any_number_of_slashes(text):
+    assert "home_path" in violations(text, DenyList())
