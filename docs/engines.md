@@ -212,7 +212,10 @@ public_paths = ["/home/html"]  # optional: home-level directories a site uses as
 
 A site that uses `/home/...` in its own URL paths (the ECB does) would otherwise have every error sample naming
 such a path refused as a home path: list those directories in `public_paths`. Each entry is a whole directory
-name: `/home/html` lets `/home/html/index.en.html` through, never `/home/htmlx/`.
+name, `/home/<dir>` or `/Users/<dir>` (any other form is refused when the deny-list loads): `/home/html` lets
+`/home/html/index.en.html` through, never `/home/htmlx/`, nor a path that goes on to another home in the same
+word (`/home/html/../alice`). `/root` and Windows home directories are never public. Home directories are also
+caught in any case (`/users/...`) and under `/var/home` or `/export/home`.
 
 Both commands use it: `bench-capture` refuses a night that carries any listed entry, `bench-run`
 refuses or withholds report text that does. `bench-capture` **requires** it: with the variable unset, or

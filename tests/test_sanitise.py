@@ -465,3 +465,39 @@ def test_public_paths_load_from_the_deny_list(tmp_path):
     f = tmp_path / "deny.toml"
     f.write_text('public_paths = ["/home/html"]\n', encoding="utf-8")
     assert DenyList.load(f).public_paths == ["/home/html"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["/home/html/../alice/x", "/home/html/../../Users/alice", "/home/html/../root", "/home/html//home/alice/x"],
+)
+def test_a_public_path_never_hides_a_path_glued_to_it(text):
+    assert violations(text, DenyList(public_paths=["/home/html"])) == ["home_path"]
+
+
+@pytest.mark.parametrize("text", ["/HOME/alice/x", "/users/alice/x", "/var/home/alice", "/export/home/alice/x"])
+def test_home_dirs_in_other_cases_and_places(text):
+    assert "home_path" in violations(text, DenyList())
+
+
+@pytest.mark.parametrize("entry", ["home/html", "/home/html/sub", " /home/html", "/", "/home", "/root", "/home/*"])
+def test_malformed_public_paths_are_refused(entry):
+    with pytest.raises(ValueError, match="public_paths"):
+        DenyList(public_paths=[entry])
+
+
+@pytest.mark.parametrize("unit", ["/home/html ", "/home/html/", "/home/html/x/home/html"])
+def test_public_paths_stay_linear(unit):
+    import time
+
+    deny = DenyList(public_paths=["/home/html"])
+
+    def cost(text: str) -> float:
+        best = float("inf")
+        for _ in range(3):
+            t = time.perf_counter()
+            violations(text, deny)
+            best = min(best, time.perf_counter() - t)
+        return best
+
+    assert cost(unit * 20_000) < 9 * cost(unit * 5_000) + 0.25

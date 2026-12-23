@@ -12,7 +12,7 @@ from functools import lru_cache
 from pathlib import Path, PurePath
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 _V4_NETS = [
     ipaddress.ip_network(n)
@@ -56,7 +56,7 @@ _COOKIE_RE = re.compile(
 # that uses `/home/...` as a URL path (`/home/html/index.en.html`) lists those directories in the deny-list's
 # public_paths. A URL (`file:`, `sqlite:`) may write the path after up to five slashes.
 _HOME_RE = re.compile(
-    r"(?<![\w./-])/{1,5}(?:(?P<dir>(?:home|Users)/[A-Za-z0-9._-]+)|root(?![\w-]))"
+    r"(?<![\w./-])/{1,5}(?:(?:var|export)/)?(?:(?P<dir>(?i:home|users)/[A-Za-z0-9._-]+)|root(?![\w-]))"
     r"|(?i:(?<![A-Za-z])[a-z]:\\users\\[^\\\s]+)"
 )
 _VPN_HOST_RE = re.compile(r"\.(?:ts\.net|tailscale\.net|netbird\.cloud|netbird\.selfhosted)(?![\w-])", re.I)
@@ -77,6 +77,9 @@ _NAMED = (
 )
 
 
+_PUBLIC_PATH_RE = re.compile(r"/(?:home|Users)/[A-Za-z0-9._-]+/?")
+
+
 class DenyList(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -86,6 +89,14 @@ class DenyList(BaseModel):
     public_email_domains: list[str] = Field(default_factory=list)
     # Home-level directories a site uses as URL paths (`/home/html`): whole directory names, never prefixes.
     public_paths: list[str] = Field(default_factory=list)
+
+    @field_validator("public_paths")
+    @classmethod
+    def _home_level(cls, value: list[str]) -> list[str]:
+        bad = [p for p in value if not _PUBLIC_PATH_RE.fullmatch(p)]
+        if bad:
+            raise ValueError(f"public_paths: each entry is /home/<dir> or /Users/<dir>, got {len(bad)} other(s)")
+        return value
 
     @classmethod
     def load(cls, path: str | Path | None) -> DenyList:
@@ -164,10 +175,19 @@ def _path_hit(root: str, text: str) -> bool:
     return re.search(re.escape(bare) + r"(?:(?![\w.-])|(?=\.+(?![\w-])))", text) is not None
 
 
-def _public_home(m: re.Match[str], deny: DenyList) -> bool:
-    """A `/home/<dir>` or `/Users/<dir>` match the deny-list names as a public URL path; `/root` and Windows never."""
+# What may follow a public path in the same token and still hide a home path: `..`, or another home or /root.
+_GLUED_RE = re.compile(r"/\.\.|/(?i:home|users)/|/root(?![\w-])")
+_TOKEN_END_RE = re.compile(r"[\s\"'<>]|$")
+
+
+def _public_home(m: re.Match[str], text: str, public: set[str]) -> bool:
+    """A `/home/<dir>` or `/Users/<dir>` match the deny-list names as a public URL path, with nothing glued after it
+    in the same token that could reach another home (`/home/html/../alice`); `/root` and Windows never."""
     found = m.group("dir")
-    return found is not None and "/" + found in {p.rstrip("/") for p in deny.public_paths if p.strip("/")}
+    if found is None or "/" + found not in public:
+        return False
+    end = _TOKEN_END_RE.search(text, m.end()).start()
+    return _GLUED_RE.search(text, m.end(), end) is None
 
 
 _GOES_ON_RE = re.compile(r"[.@][\w-]")
@@ -197,7 +217,8 @@ def violations(text: str, deny: DenyList) -> list[str]:
     if _SIGNED_RE.search(text):
         found.add("signed_url")
     found.update(reason for reason, pattern in _NAMED if pattern.search(text))
-    if any(not _public_home(m, deny) for m in _HOME_RE.finditer(text)):
+    public = {p.rstrip("/") for p in deny.public_paths}
+    if any(not _public_home(m, text, public) for m in _HOME_RE.finditer(text)):
         found.add("home_path")
     if any(not _public_email(m, text, deny) for m in _EMAIL_RE.finditer(text)):
         found.add("email")
